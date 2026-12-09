@@ -1,0 +1,23 @@
+#!/bin/sh
+# 用法: cliphist-retain DAYS  —— 仅保留最近 DAYS 天的历史
+days="$1"
+[ -n "$days" ] || { echo "缺少天数参数" >&2; exit 2; }
+
+log="$HOME/.cache/cliphist-idtimes"
+[ -f "$log" ] || { echo "时间日志不存在" >&2; exit 1; }
+
+cutoff=$(( $(date +%s) - days * 86400 ))
+
+cut=$(awk -v c="$cutoff" '
+    { if (!($2 in mn) || $1 < mn[$2]) mn[$2] = $1 }
+    END {
+        best = 0
+        for (id in mn) if (mn[id] >= c && (best == 0 || id + 0 < best)) best = id + 0
+        print best
+    }' "$log")
+
+if [ "$cut" -eq 0 ]; then
+    cliphist wipe
+else
+    cliphist list | awk -F'\t' -v c="$cut" '$1 + 0 < c' | cliphist delete
+fi

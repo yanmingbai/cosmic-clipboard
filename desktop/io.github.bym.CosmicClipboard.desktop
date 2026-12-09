@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=剪切板历史
+Comment=COSMIC 剪切板历史窗口
+Exec=cosmic-clipboard
+Icon=edit-paste-symbolic
+Terminal=false
+Type=Application
+Categories=Utility;
+NoDisplay=true
+StartupNotify=true
+StartupWMClass=io.github.bym.CosmicClipboard
