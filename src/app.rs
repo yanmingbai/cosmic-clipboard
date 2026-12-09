@@ -91,6 +91,7 @@ fn load_entries() -> Vec<Entry> {
 
 fn build_tabs() -> SingleSelectModel {
     let mut tabs = SingleSelectModel::default();
+    tabs.text_ellipsize_end();
     tabs.insert().text("文本").data(Filter::Text).activate();
     tabs.insert().text("图片").data(Filter::Image);
     tabs.insert().text("收藏夹").data(Filter::Favorites);
@@ -413,6 +414,7 @@ impl AppModel {
             .maximum_button_width(250)
             .button_height(TAB_HEIGHT)
             .button_padding([8, 2, 8, 2])
+            .button_alignment(iced::Alignment::Center)
             .style(cosmic::theme::SegmentedButton::TabBar)
             .on_activate(Message::TabActivated);
 
@@ -446,14 +448,11 @@ impl AppModel {
         .align_y(iced::Alignment::Center)
         .spacing(8);
 
-        widget::column::with_children(vec![
-            input.into(),
-            tabs.into(),
-            scroll.into(),
-            footer.into(),
-        ])
-        .spacing(12)
-        .into()
+        let header = widget::column::with_children(vec![input.into(), tabs.into()]).spacing(4);
+
+        widget::column::with_children(vec![header.into(), scroll.into(), footer.into()])
+            .spacing(12)
+            .into()
     }
 
     fn cleanup_view(&self) -> Element<'_, Message> {
