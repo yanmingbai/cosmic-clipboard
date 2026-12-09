@@ -1,11 +1,14 @@
 use cosmic::app::{Core, Task};
 use cosmic::iced::{self, Subscription};
-use cosmic::iced::widget::scrollable::{scroll_to, AbsoluteOffset};
-use cosmic::iced::widget::text::Wrapping;
+use cosmic::iced::advanced::text::EllipsizeHeightLimit;
+use cosmic::iced::widget::scrollable::{scroll_to, AbsoluteOffset, Direction, Scrollbar};
+use cosmic::iced::widget::text::{Ellipsize, Wrapping};
 use cosmic::prelude::*;
 use cosmic::widget;
 use cosmic::widget::segmented_button::{Entity, SingleSelectModel};
 use cosmic::ApplicationExt;
+
+use crate::i18n::{self, Lang};
 
 const ROW_HEIGHT: f32 = 36.0;
 const ROW_SPACING: f32 = 2.0;
@@ -84,9 +87,28 @@ pub enum Message {
     SetPrivate(bool),
     SetMaxEntries(i64),
     SetRetainDays(u32),
+    SetLang(Lang),
 }
 
-fn load_entries() -> Vec<Entry> {
+fn file_preview(lang: Lang, paths: &[String]) -> String {
+    let Some(first) = paths.first() else {
+        return String::new();
+    };
+    let name = std::path::Path::new(first)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| first.clone());
+    if paths.len() == 1 {
+        name
+    } else {
+        format!(
+            "{name} {}",
+            i18n::fill(i18n::text(lang).and_others, &paths.len().to_string())
+        )
+    }
+}
+
+fn load_entries(lang: Lang) -> Vec<Entry> {
     let Ok(db) = crate::db::Db::open_default() else {
         return Vec::new();
     };
@@ -104,9 +126,14 @@ fn load_entries() -> Vec<Entry> {
             } else {
                 None
             };
+            let preview = if e.files.is_empty() {
+                e.preview
+            } else {
+                file_preview(lang, &e.files)
+            };
             Entry {
                 id: e.id,
-                preview: e.preview,
+                preview,
                 favorite: e.favorite,
                 has_text: e.has_text,
                 has_image: e.has_image,
@@ -117,13 +144,14 @@ fn load_entries() -> Vec<Entry> {
         .collect()
 }
 
-fn build_tabs() -> SingleSelectModel {
+fn build_tabs(lang: Lang) -> SingleSelectModel {
+    let t = i18n::text(lang);
     let mut tabs = SingleSelectModel::default();
     tabs.text_ellipsize_end();
-    tabs.insert().text("文本").data(Filter::Text).activate();
-    tabs.insert().text("图片").data(Filter::Image);
-    tabs.insert().text("文件").data(Filter::File);
-    tabs.insert().text("收藏夹").data(Filter::Favorites);
+    tabs.insert().text(t.tab_text).data(Filter::Text).activate();
+    tabs.insert().text(t.tab_image).data(Filter::Image);
+    tabs.insert().text(t.tab_file).data(Filter::File);
+    tabs.insert().text(t.tab_favorites).data(Filter::Favorites);
     tabs
 }
 
@@ -185,15 +213,16 @@ impl cosmic::Application for AppModel {
     }
 
     fn init(core: Core, _flags: Self::Flags) -> (Self, Task<Self::Message>) {
+        let config = crate::config::load();
         let mut app = AppModel {
             core,
             query: String::new(),
-            entries: load_entries(),
+            entries: load_entries(config.lang),
             selected: None,
             filter: Filter::Text,
-            tabs: build_tabs(),
+            tabs: build_tabs(config.lang),
             mode: Mode::List,
-            config: crate::config::load(),
+            config,
             private: crate::config::private_mode(),
             input_id: widget::Id::unique(),
             scroll_id: widget::Id::unique(),
@@ -201,7 +230,7 @@ impl cosmic::Application for AppModel {
             window_height: 640.0,
             window_id: None,
         };
-        app.set_header_title("剪切板历史".to_string());
+        app.set_header_title(i18n::text(config.lang).title.to_string());
         let focus = widget::text_input::focus(app.input_id.clone());
         (app, focus)
     }
@@ -211,7 +240,7 @@ impl cosmic::Application for AppModel {
             Message::WindowEvent(id, event) => {
                 self.window_id = Some(id);
                 if event == iced::window::Event::Focused {
-                    self.entries = load_entries();
+                    self.entries = load_entries(self.config.lang);
                     self.selected = None;
                     self.scroll_top = 0.0;
                     return Task::batch([
@@ -295,7 +324,7 @@ impl cosmic::Application for AppModel {
                 if let Ok(db) = crate::db::Db::open_default() {
                     db.toggle_favorite(id);
                 }
-                self.entries = load_entries();
+                self.entries = load_entries(self.config.lang);
             }
             Message::TabActivated(entity) => return self.activate_tab(entity),
             Message::OpenCleanup => self.mode = Mode::Cleanup,
@@ -304,14 +333,14 @@ impl cosmic::Application for AppModel {
                 if let Ok(mut db) = crate::db::Db::open_default() {
                     db.wipe();
                 }
-                self.entries = load_entries();
+                self.entries = load_entries(self.config.lang);
                 self.mode = Mode::List;
             }
             Message::Retain(days) => {
                 if let Ok(mut db) = crate::db::Db::open_default() {
                     db.retain(days);
                 }
-                self.entries = load_entries();
+                self.entries = load_entries(self.config.lang);
                 self.mode = Mode::List;
             }
             Message::OpenSettings => self.mode = Mode::Settings,
@@ -330,7 +359,7 @@ impl cosmic::Application for AppModel {
                     if let Ok(mut db) = crate::db::Db::open_default() {
                         db.prune(max);
                     }
-                    self.entries = load_entries();
+                    self.entries = load_entries(self.config.lang);
                 }
             }
             Message::SetRetainDays(days) => {
@@ -340,8 +369,26 @@ impl cosmic::Application for AppModel {
                         if let Ok(mut db) = crate::db::Db::open_default() {
                             db.retain(days);
                         }
-                        self.entries = load_entries();
+                        self.entries = load_entries(self.config.lang);
                     }
+                }
+            }
+            Message::SetLang(lang) => {
+                self.config.lang = lang;
+                if crate::config::save(&self.config).is_ok() {
+                    self.tabs = build_tabs(lang);
+                    let index = match self.filter {
+                        Filter::Text => 0,
+                        Filter::Image => 1,
+                        Filter::File => 2,
+                        Filter::Favorites => 3,
+                    };
+                    let entity = self.tabs.iter().nth(index);
+                    if let Some(entity) = entity {
+                        self.tabs.activate(entity);
+                    }
+                    self.set_header_title(i18n::text(lang).title.to_string());
+                    self.entries = load_entries(lang);
                 }
             }
         }
@@ -387,7 +434,7 @@ impl cosmic::Application for AppModel {
             Mode::Settings => self.settings_view(),
         };
         widget::container(content)
-            .padding(16)
+            .padding([16, 6, 16, 16])
             .width(iced::Length::Fill)
             .height(iced::Length::Fill)
             .into()
@@ -473,6 +520,7 @@ impl AppModel {
     }
 
     fn entry_row<'a>(&'a self, pos: usize, entry: &'a Entry) -> Element<'a, Message> {
+        let t = i18n::text(self.config.lang);
         let selected = self.selected == Some(pos);
         let missing = entry
             .files
@@ -496,13 +544,19 @@ impl AppModel {
         label_items.push(
             widget::text(preview)
                 .wrapping(Wrapping::None)
+                .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
                 .width(iced::Length::Fill)
                 .into(),
         );
-        let label = widget::row::with_children(label_items)
-            .align_y(iced::Alignment::Center)
-            .spacing(8)
-            .width(iced::Length::Fill);
+        // 文本必须被限制在自己的盒子里，否则长文本会画到收藏按钮和滚动条上面。
+        let label = widget::container(
+            widget::row::with_children(label_items)
+                .align_y(iced::Alignment::Center)
+                .spacing(8)
+                .width(iced::Length::Fill),
+        )
+        .width(iced::Length::Fill)
+        .clip(true);
         let label: Element<'a, Message> = if entry.files.is_empty() {
             label.into()
         } else {
@@ -513,7 +567,7 @@ impl AppModel {
                     if std::path::Path::new(path).exists() {
                         path.clone()
                     } else {
-                        format!("{path}（文件不存在）")
+                        format!("{path}{}", t.file_missing)
                     }
                 })
                 .collect::<Vec<_>>()
@@ -530,10 +584,10 @@ impl AppModel {
                 .into(),
         ])
         .align_y(iced::Alignment::Center)
-        .spacing(4);
+        .spacing(8);
 
         widget::container(content)
-            .padding([0, 8])
+            .padding([0, 4, 0, 8])
             .height(iced::Length::Fixed(ROW_HEIGHT))
             .align_y(iced::Alignment::Center)
             .clip(true)
@@ -557,7 +611,8 @@ impl AppModel {
     }
 
     fn list_view(&self) -> Element<'_, Message> {
-        let input = widget::text_input("搜索剪切板历史…", &self.query)
+        let t = i18n::text(self.config.lang);
+        let input = widget::text_input(t.search, &self.query)
             .on_input(Message::Query)
             .on_submit(|_| Message::Submit)
             .id(self.input_id.clone());
@@ -575,9 +630,9 @@ impl AppModel {
         let mut list = widget::column::with_capacity(filtered.len() + 1).spacing(ROW_SPACING);
         if filtered.is_empty() {
             let msg = if self.entries.is_empty() {
-                "剪切板历史为空"
+                t.empty
             } else {
-                "没有匹配项"
+                t.no_match
             };
             list = list.push(widget::container(widget::text(msg)).padding(24));
         } else {
@@ -588,13 +643,21 @@ impl AppModel {
 
         let scroll = widget::scrollable(list)
             .id(self.scroll_id.clone())
+            // 嵌入式滚动条始终占位，不会浮在收藏按钮和文本上面。
+            .direction(Direction::Vertical(
+                Scrollbar::new()
+                    .width(8)
+                    .scroller_width(8)
+                    .padding(8)
+                    .spacing(2),
+            ))
             .height(iced::Length::Fill)
             .width(iced::Length::Fill);
 
         let footer = widget::row::with_children(vec![
-            widget::text(format!("{} 条记录", filtered.len())).into(),
+            widget::text(i18n::fill(t.records, &filtered.len().to_string())).into(),
             widget::Space::new().width(iced::Length::Fill).into(),
-            widget::button::standard("清理历史")
+            widget::button::standard(t.cleanup)
                 .on_press(Message::OpenCleanup)
                 .into(),
         ])
@@ -609,23 +672,24 @@ impl AppModel {
     }
 
     fn cleanup_view(&self) -> Element<'_, Message> {
+        let t = i18n::text(self.config.lang);
         let width = iced::Length::Fill;
         let column = widget::column::with_children(vec![
-            widget::text::title3("清理剪切板历史").into(),
-            widget::text("清理操作不可撤销，收藏夹与文件条目会被保留").into(),
-            widget::button::destructive("全清空（删除全部历史）")
+            widget::text::title3(t.cleanup_title).into(),
+            widget::text(t.cleanup_note).into(),
+            widget::button::destructive(t.wipe_all)
                 .width(width)
                 .on_press(Message::WipeAll)
                 .into(),
-            widget::button::standard("保留最近 30 天")
+            widget::button::standard(t.retain_30)
                 .width(width)
                 .on_press(Message::Retain(30))
                 .into(),
-            widget::button::standard("保留最近 7 天")
+            widget::button::standard(t.retain_7)
                 .width(width)
                 .on_press(Message::Retain(7))
                 .into(),
-            widget::button::text("返回列表")
+            widget::button::text(t.back)
                 .width(width)
                 .on_press(Message::CancelCleanup)
                 .into(),
@@ -639,6 +703,7 @@ impl AppModel {
     }
 
     fn settings_view(&self) -> Element<'_, Message> {
+        let t = i18n::text(self.config.lang);
         let choice = |label: String, selected: bool, message: Message| -> Element<'_, Message> {
             let button = if selected {
                 widget::button::suggested(label)
@@ -648,18 +713,18 @@ impl AppModel {
             button.on_press(message).into()
         };
 
-        let private = widget::settings::item::builder("隐私模式")
-            .description("开启后暂停记录新的剪切板内容")
+        let private = widget::settings::item::builder(t.private)
+            .description(t.private_desc)
             .control(
                 widget::row::with_children(vec![
-                    choice("开".to_string(), self.private, Message::SetPrivate(true)),
-                    choice("关".to_string(), !self.private, Message::SetPrivate(false)),
+                    choice(t.on.to_string(), self.private, Message::SetPrivate(true)),
+                    choice(t.off.to_string(), !self.private, Message::SetPrivate(false)),
                 ])
                 .spacing(4),
             );
 
-        let max_entries = widget::settings::item::builder("历史条数上限")
-            .description("超出后立即删除最旧的条目，收藏与文件条目保留")
+        let max_entries = widget::settings::item::builder(t.max_entries)
+            .description(t.max_entries_desc)
             .control(
                 widget::row::with_children(crate::config::MAX_ENTRIES_OPTIONS.iter().map(|max| {
                     choice(
@@ -671,15 +736,15 @@ impl AppModel {
                 .spacing(4),
             );
 
-        let retain = widget::settings::item::builder("自动清理")
-            .description("立即删除超出天数的条目，收藏与文件条目保留")
+        let retain = widget::settings::item::builder(t.auto_clean)
+            .description(t.auto_clean_desc)
             .control(
                 widget::row::with_children(crate::config::RETAIN_DAYS_OPTIONS.iter().map(
                     |days| {
                         let label = if *days == 0 {
-                            "从不".to_string()
+                            t.never.to_string()
                         } else {
-                            format!("{days} 天")
+                            i18n::fill(t.days, &days.to_string())
                         };
                         choice(
                             label,
@@ -691,21 +756,55 @@ impl AppModel {
                 .spacing(4),
             );
 
-        let section = widget::settings::section()
-            .title("记录")
+        let record_section = widget::settings::section()
+            .title(t.section_record)
             .add(private)
             .add(max_entries)
             .add(retain);
 
+        let language = widget::column::with_children(vec![
+            widget::text::body(t.language).into(),
+            widget::text::caption(t.language_desc).into(),
+            widget::flex_row(
+                i18n::LANGS
+                    .iter()
+                    .map(|lang| {
+                        choice(
+                            lang.native().to_string(),
+                            self.config.lang == *lang,
+                            Message::SetLang(*lang),
+                        )
+                    })
+                    .collect(),
+            )
+            .min_item_width(96.0)
+            .column_spacing(4)
+            .row_spacing(4)
+            .width(iced::Length::Fill)
+            .into(),
+        ])
+        .spacing(4)
+        .width(iced::Length::Fill);
+
+        let interface_section = widget::settings::section()
+            .title(t.section_interface)
+            .add(language);
+
         widget::column::with_children(vec![
-            widget::text::title3("设置").into(),
-            widget::scrollable(widget::settings::view_column(vec![section.into()]))
-                .height(iced::Length::Fill)
-                .into(),
-            widget::button::standard("返回列表")
-                .width(iced::Length::Fill)
-                .on_press(Message::CloseSettings)
-                .into(),
+            widget::text::title3(t.settings).into(),
+            widget::scrollable(widget::settings::view_column(vec![
+                record_section.into(),
+                interface_section.into(),
+            ]))
+            .height(iced::Length::Fill)
+            .into(),
+            widget::row::with_children(vec![
+                widget::Space::new().width(iced::Length::Fill).into(),
+                widget::button::standard(t.back)
+                    .on_press(Message::CloseSettings)
+                    .into(),
+            ])
+            .into(),
         ])
         .spacing(12)
         .into()

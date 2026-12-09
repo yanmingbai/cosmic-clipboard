@@ -168,8 +168,9 @@ impl Db {
                 let is_file = !files.is_empty();
                 EntryMeta {
                     id,
+                    // 文件条目的预览由界面按当前语言生成，这里留空。
                     preview: if is_file {
-                        file_preview(&files)
+                        String::new()
                     } else {
                         self.preview(id)
                     },
@@ -279,9 +280,9 @@ impl Db {
             .flatten();
         if let Some((mime, len)) = image {
             let kind = mime.trim_start_matches("image/").to_uppercase();
-            return format!("[图片 {kind} {} KiB]", len / 1024);
+            return format!("[{kind} {} KiB]", len / 1024);
         }
-        "[二进制数据]".to_string()
+        "[BIN]".to_string()
     }
 
     pub fn content(&self, id: i64) -> Option<(String, Vec<u8>)> {
@@ -439,18 +440,6 @@ fn percent_decode(input: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-fn file_preview(paths: &[String]) -> String {
-    let first = std::path::Path::new(&paths[0])
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| paths[0].clone());
-    if paths.len() == 1 {
-        first
-    } else {
-        format!("{first} 等 {} 个文件", paths.len())
-    }
 }
 
 fn sniff_mime(bytes: &[u8]) -> &'static str {
