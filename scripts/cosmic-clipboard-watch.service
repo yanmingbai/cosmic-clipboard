@@ -1,10 +1,10 @@
 [Unit]
-Description=cliphist clipboard history watcher
+Description=cosmic-clipboard clipboard history watcher (data-control)
 After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
-ExecStart=%h/.local/bin/cliphist-daemon.sh
+ExecStart=%h/.local/bin/cosmic-clipboard --daemon
 Restart=always
 RestartSec=2
 

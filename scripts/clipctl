@@ -1,48 +1,72 @@
 #!/bin/sh
-# 剪切板历史管理命令
+# cosmic-clipboard 剪切板历史管理命令
+
+BIN="$HOME/.local/bin/cosmic-clipboard"
+SERVICE=cosmic-clipboard-watch.service
+PRIVATE_FLAG="$HOME/.cache/cosmic-clipboard/private"
 
 case "${1:-status}" in
     status)
         echo "== 剪贴板历史 =="
-        printf '监听服务: %s\n' "$(systemctl --user is-active cliphist-watch.service 2>/dev/null)"
+        printf '监听服务: %s\n' "$(systemctl --user is-active "$SERVICE" 2>/dev/null)"
         printf '注入服务: %s\n' "$(systemctl --user is-active ydotool.service 2>/dev/null)"
-        printf '历史条目: %s\n' "$(cliphist list 2>/dev/null | wc -l)"
+        printf '历史条目: %s\n' "$("$BIN" --count 2>/dev/null || echo '?')"
+        if [ -f "$PRIVATE_FLAG" ]; then
+            echo '隐私模式: 开'
+        else
+            echo '隐私模式: 关'
+        fi
         ;;
     start)
-        systemctl --user start ydotool.service cliphist-watch.service && echo "已启动"
+        systemctl --user start ydotool.service "$SERVICE" && echo "已启动"
         ;;
     stop)
-        systemctl --user stop cliphist-watch.service && echo "监听已停止"
+        systemctl --user stop "$SERVICE" && echo "监听已停止"
         ;;
     restart)
-        systemctl --user restart ydotool.service cliphist-watch.service && echo "已重启"
+        systemctl --user restart ydotool.service "$SERVICE" && echo "已重启"
         ;;
     clear)
-        cliphist wipe && echo "历史已清空"
+        "$BIN" --clear && echo "历史已清空"
         ;;
     retain)
-        "$HOME/.local/bin/cliphist-retain" "$2" && echo "已保留最近 $2 天"
+        days="${2:-7}"
+        "$BIN" --retain "$days" && echo "已保留最近 $days 天"
+        ;;
+    private)
+        case "${2:-}" in
+            on)
+                mkdir -p "$(dirname "$PRIVATE_FLAG")"
+                touch "$PRIVATE_FLAG"
+                echo "隐私模式已开启（不再记录新内容）"
+                ;;
+            off)
+                rm -f "$PRIVATE_FLAG"
+                echo "隐私模式已关闭"
+                ;;
+            *)
+                echo "用法: clipctl private {on|off}"
+                ;;
+        esac
         ;;
     uninstall)
-        systemctl --user disable --now cliphist-watch.service 2>/dev/null
+        systemctl --user disable --now "$SERVICE" 2>/dev/null
         systemctl --user disable ydotool.service 2>/dev/null
-        rm -f "$HOME/.config/systemd/user/cliphist-watch.service" \
-              "$HOME/.local/bin/cliphist-daemon.sh" \
-              "$HOME/.local/bin/cliphist-pick.sh" \
+        rm -f "$HOME/.config/systemd/user/$SERVICE" \
               "$HOME/.local/bin/clipctl" \
-              "$HOME/.cache/cliphist-pick.log"
-        rm -f "$HOME/.local/bin/cosmic-clipboard" \
-              "$HOME/.local/share/applications/io.github.bym.CosmicClipboard.desktop"
+              "$HOME/.local/bin/cosmic-clipboard" \
+              "$HOME/.local/share/applications/io.github.bym.CosmicClipboard.desktop" \
+              "$PRIVATE_FLAG"
+        rm -rf "$HOME/.local/share/cosmic-clipboard"
         shortcuts="$HOME/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom"
         if [ -f "$shortcuts" ]; then
-            sed -i "s|$HOME/.local/bin/cosmic-clipboard|$HOME/.local/bin/cliphist-pick.sh|" "$shortcuts"
-            echo "Super+V 已恢复为 fuzzel 选择器"
+            sed -i "/cosmic-clipboard/d" "$shortcuts"
+            echo "Super+V 自定义快捷键已移除"
         fi
-        cliphist wipe 2>/dev/null
         systemctl --user daemon-reload
-        echo "已卸载脚本与服务；软件包可用 apt remove cliphist wl-clipboard fuzzel ydotool 移除"
+        echo "已卸载服务和数据；依赖包可用 apt remove wl-clipboard ydotool 移除"
         ;;
     *)
-        echo "用法: clipctl {status|start|stop|restart|clear|retain DAYS|uninstall}"
+        echo "用法: clipctl {status|start|stop|restart|clear|retain DAYS|private on/off|uninstall}"
         ;;
 esac

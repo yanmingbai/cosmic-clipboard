@@ -1,6 +1,0 @@
-#!/bin/sh
-# cliphist store 包装：记录条目创建时间
-cliphist store
-ts=$(date +%s)
-id=$(cliphist list 2>/dev/null | head -1 | cut -f1)
-[ -n "$id" ] && echo "$ts $id" >> "$HOME/.cache/cliphist-idtimes"

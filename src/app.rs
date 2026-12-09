@@ -12,7 +12,7 @@ impl cosmic::app::CosmicFlags for Flags {
 }
 
 struct Entry {
-    id: String,
+    id: i64,
     preview: String,
 }
 
@@ -38,7 +38,7 @@ pub enum Message {
     Keyboard(iced::keyboard::Event),
     Query(String),
     Submit,
-    Paste(String),
+    Paste(i64),
     Hover(Option<usize>),
     OpenCleanup,
     CancelCleanup,
@@ -47,28 +47,39 @@ pub enum Message {
 }
 
 fn load_entries() -> Vec<Entry> {
-    let Ok(out) = std::process::Command::new("cliphist").arg("list").output() else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| {
-            let (id, preview) = line.split_once('\t')?;
-            Some(Entry {
-                id: id.to_string(),
-                preview: preview.to_string(),
-            })
+    crate::db::Db::open_default()
+        .map(|db| {
+            db.list_recent(500)
+                .into_iter()
+                .map(|e| Entry {
+                    id: e.id,
+                    preview: e.preview,
+                })
+                .collect()
         })
-        .collect()
+        .unwrap_or_default()
 }
 
-fn paste_entry(id: &str) {
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+fn paste_entry(id: i64) {
+    let Some((mime, bytes)) = crate::db::Db::open_default()
+        .ok()
+        .and_then(|db| db.content(id))
+    else {
+        return;
+    };
+    let path = std::env::temp_dir().join(format!(
+        "cosmic-clipboard-{}-{}.bin",
+        std::process::id(),
+        id
+    ));
+    if std::fs::write(&path, &bytes).is_err() {
         return;
     }
     // Detached: our window dies first, focus returns, then Ctrl+V is injected.
-    let script =
-        format!("cliphist decode {id} | wl-copy && sleep 0.5 && ydotool key -d 60 29:1 47:1 47:0 29:0");
+    let script = format!(
+        "wl-copy --type {mime} < {p} && rm -f {p} && sleep 0.5 && ydotool key -d 60 29:1 47:1 47:0 29:0",
+        p = path.display()
+    );
     let _ = std::process::Command::new("sh")
         .arg("-c")
         .arg(script)
@@ -139,26 +150,28 @@ impl cosmic::Application for AppModel {
             }
             Message::Submit => {
                 if let Some((_, entry)) = self.filtered().next() {
-                    let id = entry.id.clone();
-                    paste_entry(&id);
+                    paste_entry(entry.id);
                     std::process::exit(0);
                 }
             }
             Message::Paste(id) => {
-                paste_entry(&id);
+                paste_entry(id);
                 std::process::exit(0);
             }
             Message::Hover(hovered) => self.hovered = hovered,
             Message::OpenCleanup => self.mode = Mode::Cleanup,
             Message::CancelCleanup => self.mode = Mode::List,
             Message::WipeAll => {
-                let _ = std::process::Command::new("cliphist").arg("wipe").status();
+                if let Ok(mut db) = crate::db::Db::open_default() {
+                    db.wipe();
+                }
                 self.entries = load_entries();
                 self.mode = Mode::List;
             }
             Message::Retain(days) => {
-                let script = format!("\"$HOME/.local/bin/cliphist-retain\" {days}");
-                let _ = std::process::Command::new("sh").arg("-c").arg(script).status();
+                if let Ok(mut db) = crate::db::Db::open_default() {
+                    db.retain(days);
+                }
                 self.entries = load_entries();
                 self.mode = Mode::List;
             }
@@ -230,7 +243,7 @@ impl AppModel {
                 }
             });
         widget::mouse_area(row)
-            .on_press(Message::Paste(entry.id.clone()))
+            .on_press(Message::Paste(entry.id))
             .on_enter(Message::Hover(Some(pos)))
             .on_exit(Message::Hover(None))
             .into()
