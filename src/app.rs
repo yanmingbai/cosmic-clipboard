@@ -11,6 +11,9 @@ const ROW_HEIGHT: f32 = 36.0;
 const ROW_SPACING: f32 = 2.0;
 const TAB_HEIGHT: u16 = 30;
 const CHROME_HEIGHT: f32 = 240.0;
+const MAX_THUMBNAILS: usize = 40;
+const MAX_THUMBNAIL_BYTES: usize = 1_500_000;
+const THUMBNAIL_SIZE: f32 = 28.0;
 
 pub struct Flags;
 
@@ -26,6 +29,7 @@ struct Entry {
     has_text: bool,
     has_image: bool,
     files: Vec<String>,
+    thumbnail: Option<iced::widget::image::Handle>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -75,21 +79,34 @@ pub enum Message {
 }
 
 fn load_entries() -> Vec<Entry> {
-    crate::db::Db::open_default()
-        .map(|db| {
-            db.list_recent(500)
-                .into_iter()
-                .map(|e| Entry {
-                    id: e.id,
-                    preview: e.preview,
-                    favorite: e.favorite,
-                    has_text: e.has_text,
-                    has_image: e.has_image,
-                    files: e.files,
-                })
-                .collect()
+    let Ok(db) = crate::db::Db::open_default() else {
+        return Vec::new();
+    };
+    let mut thumbnails = 0usize;
+    db.list_recent(500)
+        .into_iter()
+        .map(|e| {
+            let thumbnail = if e.has_image && thumbnails < MAX_THUMBNAILS {
+                db.content(e.id)
+                    .filter(|(_, bytes)| bytes.len() <= MAX_THUMBNAIL_BYTES)
+                    .map(|(_, bytes)| {
+                        thumbnails += 1;
+                        iced::widget::image::Handle::from_bytes(bytes)
+                    })
+            } else {
+                None
+            };
+            Entry {
+                id: e.id,
+                preview: e.preview,
+                favorite: e.favorite,
+                has_text: e.has_text,
+                has_image: e.has_image,
+                files: e.files,
+                thumbnail,
+            }
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 fn build_tabs() -> SingleSelectModel {
@@ -103,25 +120,39 @@ fn build_tabs() -> SingleSelectModel {
 }
 
 fn paste_entry(id: i64) {
-    let Some((mime, bytes)) = crate::db::Db::open_default()
-        .ok()
-        .and_then(|db| db.content(id))
-    else {
+    let Ok(db) = crate::db::Db::open_default() else {
         return;
     };
-    let path = std::env::temp_dir().join(format!(
-        "cosmic-clipboard-{}-{}.bin",
-        std::process::id(),
-        id
-    ));
-    if std::fs::write(&path, &bytes).is_err() {
-        return;
-    }
     // Detached: our window dies first, focus returns, then Ctrl+V is injected.
-    let script = format!(
-        "wl-copy --type {mime} < {p} && rm -f {p} && sleep 0.5 && ydotool key -d 60 29:1 47:1 47:0 29:0",
-        p = path.display()
-    );
+    let script = if db
+        .contents_all(id)
+        .iter()
+        .any(|(mime, _)| mime == "text/uri-list" || mime == "x-special/gnome-copied-files")
+    {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        format!(
+            "'{exe}' --serve {id} & sleep 0.8 && ydotool key -d 60 29:1 47:1 47:0 29:0",
+            exe = exe.display()
+        )
+    } else {
+        let Some((mime, bytes)) = db.content(id) else {
+            return;
+        };
+        let path = std::env::temp_dir().join(format!(
+            "cosmic-clipboard-{}-{}.bin",
+            std::process::id(),
+            id
+        ));
+        if std::fs::write(&path, &bytes).is_err() {
+            return;
+        }
+        format!(
+            "wl-copy --type {mime} < {p} && rm -f {p} && sleep 0.5 && ydotool key -d 60 29:1 47:1 47:0 29:0",
+            p = path.display()
+        )
+    };
     let _ = std::process::Command::new("sh")
         .arg("-c")
         .arg(script)
@@ -191,8 +222,24 @@ impl cosmic::Application for AppModel {
                 }
             }
             Message::WindowSize(size) => self.window_height = size.height,
-            Message::Keyboard(iced::keyboard::Event::KeyPressed { key, .. }) => {
+            Message::Keyboard(iced::keyboard::Event::KeyPressed {
+                key, modifiers, ..
+            }) => {
                 use iced::keyboard::key::Named;
+                if modifiers.control() {
+                    if let iced::keyboard::Key::Character(c) = &key {
+                        let index = match c.as_str() {
+                            "1" => Some(0),
+                            "2" => Some(1),
+                            "3" => Some(2),
+                            "4" => Some(3),
+                            _ => None,
+                        };
+                        if let Some(entity) = index.and_then(|i| self.tabs.iter().nth(i)) {
+                            return self.activate_tab(entity);
+                        }
+                    }
+                }
                 match key {
                     iced::keyboard::Key::Named(Named::Escape) => {
                         if self.mode == Mode::Cleanup {
@@ -239,15 +286,7 @@ impl cosmic::Application for AppModel {
                 }
                 self.entries = load_entries();
             }
-            Message::TabActivated(entity) => {
-                self.tabs.activate(entity);
-                if let Some(filter) = self.tabs.data::<Filter>(entity) {
-                    self.filter = *filter;
-                }
-                self.selected = None;
-                self.scroll_top = 0.0;
-                return self.scroll_to_y(0.0);
-            }
+            Message::TabActivated(entity) => return self.activate_tab(entity),
             Message::OpenCleanup => self.mode = Mode::Cleanup,
             Message::CancelCleanup => self.mode = Mode::List,
             Message::WipeAll => {
@@ -271,7 +310,11 @@ impl cosmic::Application for AppModel {
     fn subscription(&self) -> Subscription<Self::Message> {
         Subscription::batch(vec![
             iced::window::events().map(|(id, event)| Message::WindowEvent(id, event)),
-            iced::keyboard::listen().map(Message::Keyboard),
+            // keyboard::listen() 只投递未被控件捕获的事件，搜索框聚焦时 Ctrl+数字会被输入框吃掉。
+            iced::event::listen_with(|event, _status, _window| match event {
+                iced::Event::Keyboard(event) => Some(Message::Keyboard(event)),
+                _ => None,
+            }),
         ])
     }
 
@@ -302,6 +345,19 @@ impl cosmic::Application for AppModel {
 }
 
 impl AppModel {
+    fn activate_tab(&mut self, entity: Entity) -> Task<Message> {
+        self.tabs.activate(entity);
+        if let Some(filter) = self.tabs.data::<Filter>(entity) {
+            self.filter = *filter;
+        }
+        self.selected = None;
+        self.scroll_top = 0.0;
+        Task::batch([
+            self.scroll_to_y(0.0),
+            widget::text_input::focus(self.input_id.clone()),
+        ])
+    }
+
     fn filtered(&self) -> impl Iterator<Item = (usize, &Entry)> {
         let q = self.query.to_lowercase();
         let filter = self.filter;
@@ -368,18 +424,51 @@ impl AppModel {
 
     fn entry_row<'a>(&'a self, pos: usize, entry: &'a Entry) -> Element<'a, Message> {
         let selected = self.selected == Some(pos);
-        let label = widget::text(&entry.preview)
-            .wrapping(Wrapping::None)
+        let missing = entry
+            .files
+            .iter()
+            .any(|path| !std::path::Path::new(path).exists());
+        let preview = if missing {
+            format!("⚠ {}", entry.preview)
+        } else {
+            entry.preview.clone()
+        };
+        let mut label_items: Vec<Element<'a, Message>> = Vec::new();
+        if let Some(handle) = &entry.thumbnail {
+            label_items.push(
+                widget::image(handle.clone())
+                    .width(iced::Length::Fixed(THUMBNAIL_SIZE))
+                    .height(iced::Length::Fixed(THUMBNAIL_SIZE))
+                    .content_fit(iced::ContentFit::Contain)
+                    .into(),
+            );
+        }
+        label_items.push(
+            widget::text(preview)
+                .wrapping(Wrapping::None)
+                .width(iced::Length::Fill)
+                .into(),
+        );
+        let label = widget::row::with_children(label_items)
+            .align_y(iced::Alignment::Center)
+            .spacing(8)
             .width(iced::Length::Fill);
         let label: Element<'a, Message> = if entry.files.is_empty() {
             label.into()
         } else {
-            widget::tooltip(
-                label,
-                widget::text(entry.files.join("\n")),
-                widget::tooltip::Position::Bottom,
-            )
-            .into()
+            let hint = entry
+                .files
+                .iter()
+                .map(|path| {
+                    if std::path::Path::new(path).exists() {
+                        path.clone()
+                    } else {
+                        format!("{path}（文件不存在）")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            widget::tooltip(label, widget::text(hint), widget::tooltip::Position::Bottom).into()
         };
         let content = widget::row::with_children(vec![
             widget::mouse_area(label)
@@ -473,7 +562,7 @@ impl AppModel {
         let width = iced::Length::Fill;
         let column = widget::column::with_children(vec![
             widget::text::title3("清理剪切板历史").into(),
-            widget::text("清理操作不可撤销，收藏夹条目会被保留").into(),
+            widget::text("清理操作不可撤销，收藏夹与文件条目会被保留").into(),
             widget::button::destructive("全清空（删除全部历史）")
                 .width(width)
                 .on_press(Message::WipeAll)

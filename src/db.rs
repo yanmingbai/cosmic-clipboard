@@ -18,6 +18,12 @@ fn data_dir() -> PathBuf {
         .join("cosmic-clipboard")
 }
 
+pub const MAX_ENTRIES: i64 = 500;
+
+// 收藏条目与文件条目不参与任何自动或手动清理。
+const UNPROTECTED: &str = "favorite = 0 AND id NOT IN
+    (SELECT entry_id FROM contents WHERE mime IN ('text/uri-list', 'x-special/gnome-copied-files'))";
+
 pub struct EntryMeta {
     pub id: i64,
     pub preview: String,
@@ -301,7 +307,7 @@ impl Db {
 
     pub fn wipe(&mut self) -> bool {
         self.conn
-            .execute("DELETE FROM entries WHERE favorite = 0", [])
+            .execute(&format!("DELETE FROM entries WHERE {UNPROTECTED}"), [])
             .map(|_| true)
             .unwrap_or(false)
     }
@@ -310,11 +316,38 @@ impl Db {
         let cutoff = now_ms() - days as i64 * 86400_000;
         self.conn
             .execute(
-                "DELETE FROM entries WHERE favorite = 0 AND creation < ?1",
+                &format!("DELETE FROM entries WHERE {UNPROTECTED} AND creation < ?1"),
                 params![cutoff],
             )
             .map(|_| true)
             .unwrap_or(false)
+    }
+
+    pub fn prune(&mut self, max: i64) -> bool {
+        self.conn
+            .execute(
+                &format!(
+                    "DELETE FROM entries WHERE {UNPROTECTED} AND id NOT IN
+                     (SELECT id FROM entries ORDER BY id DESC LIMIT ?1)"
+                ),
+                params![max],
+            )
+            .map(|_| true)
+            .unwrap_or(false)
+    }
+
+    pub fn contents_all(&self, id: i64) -> Vec<(String, Vec<u8>)> {
+        let mut stmt = match self
+            .conn
+            .prepare("SELECT mime, content FROM contents WHERE entry_id = ?1")
+        {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .ok()
+            .map(|rows| rows.filter_map(|r| r.ok()).collect())
+            .unwrap_or_default()
     }
 
     pub fn import_cliphist(&mut self, skip_ids: &[String]) -> Result<(usize, usize), String> {

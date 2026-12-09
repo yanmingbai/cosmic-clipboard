@@ -214,6 +214,7 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for State {
                     let contents = collect_contents(conn, &offer, &offered);
                     if !contents.is_empty() {
                         state.db.insert_entry(contents);
+                        state.db.prune(crate::db::MAX_ENTRIES);
                     }
                 }
                 offer.destroy();

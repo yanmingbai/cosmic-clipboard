@@ -1,5 +1,6 @@
 mod app;
 mod db;
+mod serve;
 mod watcher;
 
 fn main() -> cosmic::iced::Result {
@@ -48,6 +49,14 @@ fn main() -> cosmic::iced::Result {
                     eprintln!("{e}");
                     std::process::exit(1);
                 }
+            }
+            std::process::exit(0);
+        }
+        Some("--serve") => {
+            let id: i64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+            if let Err(e) = serve::run(id) {
+                eprintln!("{e}");
+                std::process::exit(1);
             }
             std::process::exit(0);
         }
