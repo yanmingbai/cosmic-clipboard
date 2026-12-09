@@ -1,8 +1,14 @@
 use cosmic::app::{Core, Task};
 use cosmic::iced::{self, Subscription};
+use cosmic::iced::widget::scrollable::{scroll_to, AbsoluteOffset};
+use cosmic::iced::widget::text::Wrapping;
 use cosmic::prelude::*;
 use cosmic::widget;
 use cosmic::ApplicationExt;
+
+const ROW_HEIGHT: f32 = 36.0;
+const ROW_SPACING: f32 = 2.0;
+const CHROME_HEIGHT: f32 = 175.0;
 
 pub struct Flags;
 
@@ -26,20 +32,24 @@ pub struct AppModel {
     core: Core,
     query: String,
     entries: Vec<Entry>,
-    hovered: Option<usize>,
+    selected: Option<usize>,
     mode: Mode,
     input_id: widget::Id,
+    scroll_id: widget::Id,
+    scroll_top: f32,
+    window_height: f32,
     window_id: Option<iced::window::Id>,
 }
 
 #[derive(Clone, Debug)]
 pub enum Message {
     WindowEvent(iced::window::Id, iced::window::Event),
+    WindowSize(iced::Size),
     Keyboard(iced::keyboard::Event),
     Query(String),
     Submit,
     Paste(i64),
-    Hover(Option<usize>),
+    Hover(usize),
     OpenCleanup,
     CancelCleanup,
     WipeAll,
@@ -108,9 +118,12 @@ impl cosmic::Application for AppModel {
             core,
             query: String::new(),
             entries: load_entries(),
-            hovered: None,
+            selected: None,
             mode: Mode::List,
             input_id: widget::Id::unique(),
+            scroll_id: widget::Id::unique(),
+            scroll_top: 0.0,
+            window_height: 640.0,
             window_id: None,
         };
         app.set_header_title("剪切板历史".to_string());
@@ -124,33 +137,60 @@ impl cosmic::Application for AppModel {
                 self.window_id = Some(id);
                 if event == iced::window::Event::Focused {
                     self.entries = load_entries();
-                    self.hovered = None;
-                    return widget::text_input::focus(self.input_id.clone());
+                    self.selected = None;
+                    self.scroll_top = 0.0;
+                    return Task::batch([
+                        widget::text_input::focus(self.input_id.clone()),
+                        self.scroll_to_y(0.0),
+                        iced::window::size(id)
+                            .map(|size| cosmic::Action::App(Message::WindowSize(size))),
+                    ]);
+                }
+                if event == iced::window::Event::Unfocused {
+                    std::process::exit(0);
                 }
                 if event == iced::window::Event::Closed {
                     std::process::exit(0);
                 }
+                if let iced::window::Event::Resized(size) = event {
+                    self.window_height = size.height;
+                }
             }
+            Message::WindowSize(size) => self.window_height = size.height,
             Message::Keyboard(iced::keyboard::Event::KeyPressed { key, .. }) => {
-                if matches!(
-                    key,
-                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
-                ) {
-                    if self.mode == Mode::Cleanup {
-                        self.mode = Mode::List;
-                    } else {
-                        std::process::exit(0);
+                use iced::keyboard::key::Named;
+                match key {
+                    iced::keyboard::Key::Named(Named::Escape) => {
+                        if self.mode == Mode::Cleanup {
+                            self.mode = Mode::List;
+                        } else {
+                            std::process::exit(0);
+                        }
                     }
+                    iced::keyboard::Key::Named(Named::ArrowDown) => {
+                        return self.move_selection(true);
+                    }
+                    iced::keyboard::Key::Named(Named::ArrowUp) => {
+                        return self.move_selection(false);
+                    }
+                    _ => {}
                 }
             }
             Message::Keyboard(_) => {}
             Message::Query(q) => {
                 self.query = q;
-                self.hovered = None;
+                self.selected = None;
+                self.scroll_top = 0.0;
+                return self.scroll_to_y(0.0);
             }
             Message::Submit => {
-                if let Some((_, entry)) = self.filtered().next() {
-                    paste_entry(entry.id);
+                let target = self
+                    .selected
+                    .and_then(|pos| self.filtered().find(|(p, _)| *p == pos))
+                    .or_else(|| self.filtered().next())
+                    .map(|(_, entry)| entry.id);
+                if let Some(id) = target {
+                    paste_entry(id);
                     std::process::exit(0);
                 }
             }
@@ -158,7 +198,7 @@ impl cosmic::Application for AppModel {
                 paste_entry(id);
                 std::process::exit(0);
             }
-            Message::Hover(hovered) => self.hovered = hovered,
+            Message::Hover(pos) => self.selected = Some(pos),
             Message::OpenCleanup => self.mode = Mode::Cleanup,
             Message::CancelCleanup => self.mode = Mode::List,
             Message::WipeAll => {
@@ -222,30 +262,80 @@ impl AppModel {
             .take(400)
     }
 
+    fn scroll_to_y(&self, y: f32) -> Task<Message> {
+        scroll_to(
+            self.scroll_id.clone(),
+            AbsoluteOffset {
+                x: Some(0.0),
+                y: Some(y),
+            },
+        )
+    }
+
+    fn ensure_visible(&mut self, index: usize) -> Task<Message> {
+        let top = index as f32 * (ROW_HEIGHT + ROW_SPACING);
+        let bottom = top + ROW_HEIGHT;
+        let view = (self.window_height - CHROME_HEIGHT).max(ROW_HEIGHT);
+        let target = if top < self.scroll_top {
+            top
+        } else if bottom > self.scroll_top + view {
+            bottom - view
+        } else {
+            return Task::none();
+        };
+        self.scroll_top = target;
+        self.scroll_to_y(target)
+    }
+
+    fn move_selection(&mut self, down: bool) -> Task<Message> {
+        if self.mode != Mode::List {
+            return Task::none();
+        }
+        let positions: Vec<usize> = self.filtered().map(|(pos, _)| pos).collect();
+        if positions.is_empty() {
+            return Task::none();
+        }
+        let current = self
+            .selected
+            .and_then(|sel| positions.iter().position(|&p| p == sel));
+        let index = match (current, down) {
+            (Some(i), true) => (i + 1).min(positions.len() - 1),
+            (Some(i), false) => i.saturating_sub(1),
+            (None, true) => 0,
+            (None, false) => positions.len() - 1,
+        };
+        self.selected = Some(positions[index]);
+        self.ensure_visible(index)
+    }
+
     fn entry_row<'a>(&'a self, pos: usize, entry: &'a Entry) -> Element<'a, Message> {
-        let hovered = self.hovered == Some(pos);
-        let row = widget::container(widget::text(&entry.preview))
-            .padding([8, 12])
-            .width(iced::Length::Fill)
-            .style(move |theme: &cosmic::Theme| {
-                let cosmic = theme.cosmic();
-                iced::widget::container::Style {
-                    background: hovered.then(|| {
-                        iced::Background::Color(
-                            cosmic.background(theme.transparent).component.hover.into(),
-                        )
-                    }),
-                    border: iced::Border {
-                        radius: cosmic.corner_radii.radius_s.into(),
-                        ..Default::default()
-                    },
+        let selected = self.selected == Some(pos);
+        let row = widget::container(
+            widget::text(&entry.preview).wrapping(Wrapping::None),
+        )
+        .padding([0, 12])
+        .height(iced::Length::Fixed(ROW_HEIGHT))
+        .align_y(iced::Alignment::Center)
+        .clip(true)
+        .width(iced::Length::Fill)
+        .style(move |theme: &cosmic::Theme| {
+            let cosmic = theme.cosmic();
+            iced::widget::container::Style {
+                background: selected.then(|| {
+                    iced::Background::Color(
+                        cosmic.background(theme.transparent).component.hover.into(),
+                    )
+                }),
+                border: iced::Border {
+                    radius: cosmic.corner_radii.radius_s.into(),
                     ..Default::default()
-                }
-            });
+                },
+                ..Default::default()
+            }
+        });
         widget::mouse_area(row)
             .on_press(Message::Paste(entry.id))
-            .on_enter(Message::Hover(Some(pos)))
-            .on_exit(Message::Hover(None))
+            .on_enter(Message::Hover(pos))
             .into()
     }
 
@@ -256,7 +346,7 @@ impl AppModel {
             .id(self.input_id.clone());
 
         let filtered: Vec<(usize, &Entry)> = self.filtered().collect();
-        let mut list = widget::column::with_capacity(filtered.len() + 1).spacing(2);
+        let mut list = widget::column::with_capacity(filtered.len() + 1).spacing(ROW_SPACING);
         if filtered.is_empty() {
             let msg = if self.entries.is_empty() {
                 "剪切板历史为空"
@@ -271,6 +361,7 @@ impl AppModel {
         }
 
         let scroll = widget::scrollable(list)
+            .id(self.scroll_id.clone())
             .height(iced::Length::Fill)
             .width(iced::Length::Fill);
 
