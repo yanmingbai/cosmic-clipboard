@@ -57,6 +57,8 @@ fn canonical(mime: &str) -> Option<&'static str> {
     match base {
         "text/plain" | "UTF8_STRING" | "TEXT" | "STRING" => Some("text/plain"),
         "text/html" => Some("text/html"),
+        "text/uri-list" => Some("text/uri-list"),
+        "x-special/gnome-copied-files" => Some("x-special/gnome-copied-files"),
         "image/png" => Some("image/png"),
         "image/jpeg" => Some("image/jpeg"),
         "image/gif" => Some("image/gif"),

@@ -25,6 +25,7 @@ struct Entry {
     favorite: bool,
     has_text: bool,
     has_image: bool,
+    files: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -37,6 +38,7 @@ enum Mode {
 enum Filter {
     Text,
     Image,
+    File,
     Favorites,
 }
 
@@ -83,6 +85,7 @@ fn load_entries() -> Vec<Entry> {
                     favorite: e.favorite,
                     has_text: e.has_text,
                     has_image: e.has_image,
+                    files: e.files,
                 })
                 .collect()
         })
@@ -94,6 +97,7 @@ fn build_tabs() -> SingleSelectModel {
     tabs.text_ellipsize_end();
     tabs.insert().text("文本").data(Filter::Text).activate();
     tabs.insert().text("图片").data(Filter::Image);
+    tabs.insert().text("文件").data(Filter::File);
     tabs.insert().text("收藏夹").data(Filter::Favorites);
     tabs
 }
@@ -308,6 +312,7 @@ impl AppModel {
                 let kind = match filter {
                     Filter::Text => e.has_text,
                     Filter::Image => e.has_image,
+                    Filter::File => !e.files.is_empty(),
                     Filter::Favorites => e.favorite,
                 };
                 kind && (q.is_empty() || e.preview.to_lowercase().contains(&q))
@@ -363,15 +368,24 @@ impl AppModel {
 
     fn entry_row<'a>(&'a self, pos: usize, entry: &'a Entry) -> Element<'a, Message> {
         let selected = self.selected == Some(pos);
-        let content = widget::row::with_children(vec![
-            widget::mouse_area(
-                widget::text(&entry.preview)
-                    .wrapping(Wrapping::None)
-                    .width(iced::Length::Fill),
+        let label = widget::text(&entry.preview)
+            .wrapping(Wrapping::None)
+            .width(iced::Length::Fill);
+        let label: Element<'a, Message> = if entry.files.is_empty() {
+            label.into()
+        } else {
+            widget::tooltip(
+                label,
+                widget::text(entry.files.join("\n")),
+                widget::tooltip::Position::Bottom,
             )
-            .on_press(Message::Paste(entry.id))
-            .on_enter(Message::Hover(pos))
-            .into(),
+            .into()
+        };
+        let content = widget::row::with_children(vec![
+            widget::mouse_area(label)
+                .on_press(Message::Paste(entry.id))
+                .on_enter(Message::Hover(pos))
+                .into(),
             widget::button::text(if entry.favorite { "⭐" } else { "☆" })
                 .on_press(Message::ToggleFavorite(entry.id))
                 .into(),

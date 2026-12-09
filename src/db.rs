@@ -24,6 +24,7 @@ pub struct EntryMeta {
     pub favorite: bool,
     pub has_text: bool,
     pub has_image: bool,
+    pub files: Vec<String>,
 }
 
 pub struct Db {
@@ -77,12 +78,16 @@ impl Db {
 
     fn rank(mime: &str) -> u8 {
         match mime {
-            "text/plain" => 0,
-            "image/png" => 1,
-            "image/jpeg" => 2,
-            "text/html" => 4,
-            m if m.starts_with("image/") => 3,
-            _ => 5,
+            "text/uri-list" => 0,
+            "text/plain" => 1,
+            "image/png" => 2,
+            "image/jpeg" => 3,
+            "image/gif" => 4,
+            "image/webp" => 5,
+            "image/bmp" => 6,
+            m if m.starts_with("image/") => 7,
+            "text/html" => 8,
+            _ => 9,
         }
     }
 
@@ -139,28 +144,67 @@ impl Db {
         let mut stmt = match self.conn.prepare(
             "SELECT e.id, e.favorite,
                     EXISTS(SELECT 1 FROM contents c WHERE c.entry_id = e.id AND c.mime IN ('text/plain', 'text/html')),
-                    EXISTS(SELECT 1 FROM contents c WHERE c.entry_id = e.id AND c.mime LIKE 'image/%')
+                    EXISTS(SELECT 1 FROM contents c WHERE c.entry_id = e.id AND c.mime LIKE 'image/%'),
+                    EXISTS(SELECT 1 FROM contents c WHERE c.entry_id = e.id AND c.mime IN ('text/uri-list', 'x-special/gnome-copied-files'))
              FROM entries e ORDER BY e.id DESC LIMIT ?1",
         ) {
             Ok(s) => s,
             Err(_) => return Vec::new(),
         };
-        let rows: Vec<(i64, bool, bool, bool)> = stmt
+        let rows: Vec<(i64, bool, bool, bool, bool)> = stmt
             .query_map(params![limit], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
             .ok()
             .map(|rows| rows.filter_map(|r| r.ok()).collect())
             .unwrap_or_default();
         rows.into_iter()
-            .map(|(id, favorite, has_text, has_image)| EntryMeta {
-                id,
-                preview: self.preview(id),
-                favorite,
-                has_text,
-                has_image,
+            .map(|(id, favorite, has_text, has_image, has_uri)| {
+                let files = if has_uri { self.file_paths(id) } else { Vec::new() };
+                let is_file = !files.is_empty();
+                EntryMeta {
+                    id,
+                    preview: if is_file {
+                        file_preview(&files)
+                    } else {
+                        self.preview(id)
+                    },
+                    favorite,
+                    has_text: has_text && !is_file,
+                    has_image,
+                    files,
+                }
             })
             .collect()
+    }
+
+    fn file_paths(&self, id: i64) -> Vec<String> {
+        let mut stmt = match self.conn.prepare(
+            "SELECT mime, content FROM contents
+             WHERE entry_id = ?1 AND mime IN ('text/uri-list', 'x-special/gnome-copied-files')
+             ORDER BY CASE mime WHEN 'text/uri-list' THEN 0 ELSE 1 END",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows: Vec<(String, Vec<u8>)> = stmt
+            .query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .ok()
+            .map(|rows| rows.filter_map(|r| r.ok()).collect())
+            .unwrap_or_default();
+        for (mime, bytes) in rows {
+            let text = String::from_utf8_lossy(&bytes);
+            let body = if mime == "x-special/gnome-copied-files" {
+                text.split_once('\n').map(|(_, rest)| rest).unwrap_or("")
+            } else {
+                &text
+            };
+            let paths = parse_file_uris(body);
+            if !paths.is_empty() {
+                return paths;
+            }
+        }
+        Vec::new()
     }
 
     pub fn toggle_favorite(&self, id: i64) -> bool {
@@ -333,6 +377,48 @@ impl Db {
             return false;
         }
         tx.commit().is_ok()
+    }
+}
+
+fn parse_file_uris(body: &str) -> Vec<String> {
+    body.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| line.strip_prefix("file://"))
+        .map(|rest| rest.strip_prefix("localhost").unwrap_or(rest))
+        .map(percent_decode)
+        .filter(|path| !path.is_empty())
+        .collect()
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn file_preview(paths: &[String]) -> String {
+    let first = std::path::Path::new(&paths[0])
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| paths[0].clone());
+    if paths.len() == 1 {
+        first
+    } else {
+        format!("{first} 等 {} 个文件", paths.len())
     }
 }
 
