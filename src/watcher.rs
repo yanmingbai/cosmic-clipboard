@@ -18,7 +18,12 @@ struct State {
 }
 
 pub fn run() -> Result<(), String> {
-    let db = Db::open_default()?;
+    let mut db = Db::open_default()?;
+    let config = crate::config::load();
+    if config.retain_days > 0 {
+        db.retain(config.retain_days);
+    }
+    db.prune(config.max_entries);
     let conn = Connection::connect_to_env().map_err(|e| format!("连接 Wayland 失败: {e}"))?;
     let (globals, mut queue) =
         registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
@@ -40,16 +45,6 @@ pub fn run() -> Result<(), String> {
             .blocking_dispatch(&mut state)
             .map_err(|e| format!("Wayland 事件循环错误: {e}"))?;
     }
-}
-
-fn private_mode() -> bool {
-    std::env::var_os("HOME")
-        .map(|h| {
-            std::path::PathBuf::from(h)
-                .join(".cache/cosmic-clipboard/private")
-                .exists()
-        })
-        .unwrap_or(false)
 }
 
 fn canonical(mime: &str) -> Option<&'static str> {
@@ -210,11 +205,15 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for State {
                 let sensitive = offered
                     .iter()
                     .any(|m| m.to_lowercase().contains("passwordmanagerhint"));
-                if !sensitive && !private_mode() {
+                if !sensitive && !crate::config::private_mode() {
                     let contents = collect_contents(conn, &offer, &offered);
                     if !contents.is_empty() {
                         state.db.insert_entry(contents);
-                        state.db.prune(crate::db::MAX_ENTRIES);
+                        let config = crate::config::load();
+                        if config.retain_days > 0 {
+                            state.db.retain(config.retain_days);
+                        }
+                        state.db.prune(config.max_entries);
                     }
                 }
                 offer.destroy();

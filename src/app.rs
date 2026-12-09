@@ -36,6 +36,7 @@ struct Entry {
 enum Mode {
     List,
     Cleanup,
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,6 +55,8 @@ pub struct AppModel {
     filter: Filter,
     tabs: SingleSelectModel,
     mode: Mode,
+    config: crate::config::Config,
+    private: bool,
     input_id: widget::Id,
     scroll_id: widget::Id,
     scroll_top: f32,
@@ -76,6 +79,11 @@ pub enum Message {
     CancelCleanup,
     WipeAll,
     Retain(u32),
+    OpenSettings,
+    CloseSettings,
+    SetPrivate(bool),
+    SetMaxEntries(i64),
+    SetRetainDays(u32),
 }
 
 fn load_entries() -> Vec<Entry> {
@@ -185,6 +193,8 @@ impl cosmic::Application for AppModel {
             filter: Filter::Text,
             tabs: build_tabs(),
             mode: Mode::List,
+            config: crate::config::load(),
+            private: crate::config::private_mode(),
             input_id: widget::Id::unique(),
             scroll_id: widget::Id::unique(),
             scroll_top: 0.0,
@@ -242,16 +252,17 @@ impl cosmic::Application for AppModel {
                 }
                 match key {
                     iced::keyboard::Key::Named(Named::Escape) => {
-                        if self.mode == Mode::Cleanup {
-                            self.mode = Mode::List;
-                        } else {
+                        if self.mode == Mode::List {
                             std::process::exit(0);
+                        } else {
+                            self.mode = Mode::List;
+                            return widget::text_input::focus(self.input_id.clone());
                         }
                     }
-                    iced::keyboard::Key::Named(Named::ArrowDown) => {
+                    iced::keyboard::Key::Named(Named::ArrowDown) if self.mode == Mode::List => {
                         return self.move_selection(true);
                     }
-                    iced::keyboard::Key::Named(Named::ArrowUp) => {
+                    iced::keyboard::Key::Named(Named::ArrowUp) if self.mode == Mode::List => {
                         return self.move_selection(false);
                     }
                     _ => {}
@@ -303,6 +314,36 @@ impl cosmic::Application for AppModel {
                 self.entries = load_entries();
                 self.mode = Mode::List;
             }
+            Message::OpenSettings => self.mode = Mode::Settings,
+            Message::CloseSettings => {
+                self.mode = Mode::List;
+                return widget::text_input::focus(self.input_id.clone());
+            }
+            Message::SetPrivate(on) => {
+                if crate::config::set_private(on).is_ok() {
+                    self.private = on;
+                }
+            }
+            Message::SetMaxEntries(max) => {
+                self.config.max_entries = max;
+                if crate::config::save(&self.config).is_ok() {
+                    if let Ok(mut db) = crate::db::Db::open_default() {
+                        db.prune(max);
+                    }
+                    self.entries = load_entries();
+                }
+            }
+            Message::SetRetainDays(days) => {
+                self.config.retain_days = days;
+                if crate::config::save(&self.config).is_ok() {
+                    if days > 0 {
+                        if let Ok(mut db) = crate::db::Db::open_default() {
+                            db.retain(days);
+                        }
+                        self.entries = load_entries();
+                    }
+                }
+            }
         }
         Task::none()
     }
@@ -331,10 +372,19 @@ impl cosmic::Application for AppModel {
         Task::none()
     }
 
+    fn header_start(&self) -> Vec<Element<'_, Self::Message>> {
+        vec![
+            widget::button::icon(widget::icon::from_name("preferences-system-symbolic"))
+                .on_press(Message::OpenSettings)
+                .into(),
+        ]
+    }
+
     fn view(&self) -> Element<'_, Self::Message> {
         let content: Element<'_, Self::Message> = match self.mode {
             Mode::List => self.list_view(),
             Mode::Cleanup => self.cleanup_view(),
+            Mode::Settings => self.settings_view(),
         };
         widget::container(content)
             .padding(16)
@@ -586,5 +636,78 @@ impl AppModel {
             .width(iced::Length::Fill)
             .height(iced::Length::Fill)
             .into()
+    }
+
+    fn settings_view(&self) -> Element<'_, Message> {
+        let choice = |label: String, selected: bool, message: Message| -> Element<'_, Message> {
+            let button = if selected {
+                widget::button::suggested(label)
+            } else {
+                widget::button::standard(label)
+            };
+            button.on_press(message).into()
+        };
+
+        let private = widget::settings::item::builder("隐私模式")
+            .description("开启后暂停记录新的剪切板内容")
+            .control(
+                widget::row::with_children(vec![
+                    choice("开".to_string(), self.private, Message::SetPrivate(true)),
+                    choice("关".to_string(), !self.private, Message::SetPrivate(false)),
+                ])
+                .spacing(4),
+            );
+
+        let max_entries = widget::settings::item::builder("历史条数上限")
+            .description("超出后立即删除最旧的条目，收藏与文件条目保留")
+            .control(
+                widget::row::with_children(crate::config::MAX_ENTRIES_OPTIONS.iter().map(|max| {
+                    choice(
+                        format!("{max}"),
+                        self.config.max_entries == *max,
+                        Message::SetMaxEntries(*max),
+                    )
+                }))
+                .spacing(4),
+            );
+
+        let retain = widget::settings::item::builder("自动清理")
+            .description("立即删除超出天数的条目，收藏与文件条目保留")
+            .control(
+                widget::row::with_children(crate::config::RETAIN_DAYS_OPTIONS.iter().map(
+                    |days| {
+                        let label = if *days == 0 {
+                            "从不".to_string()
+                        } else {
+                            format!("{days} 天")
+                        };
+                        choice(
+                            label,
+                            self.config.retain_days == *days,
+                            Message::SetRetainDays(*days),
+                        )
+                    },
+                ))
+                .spacing(4),
+            );
+
+        let section = widget::settings::section()
+            .title("记录")
+            .add(private)
+            .add(max_entries)
+            .add(retain);
+
+        widget::column::with_children(vec![
+            widget::text::title3("设置").into(),
+            widget::scrollable(widget::settings::view_column(vec![section.into()]))
+                .height(iced::Length::Fill)
+                .into(),
+            widget::button::standard("返回列表")
+                .width(iced::Length::Fill)
+                .on_press(Message::CloseSettings)
+                .into(),
+        ])
+        .spacing(12)
+        .into()
     }
 }

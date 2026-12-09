@@ -18,8 +18,6 @@ fn data_dir() -> PathBuf {
         .join("cosmic-clipboard")
 }
 
-pub const MAX_ENTRIES: i64 = 500;
-
 // 收藏条目与文件条目不参与任何自动或手动清理。
 const UNPROTECTED: &str = "favorite = 0 AND id NOT IN
     (SELECT entry_id FROM contents WHERE mime IN ('text/uri-list', 'x-special/gnome-copied-files'))";

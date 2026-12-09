@@ -57,7 +57,8 @@ case "${1:-status}" in
               "$HOME/.local/bin/cosmic-clipboard" \
               "$HOME/.local/share/applications/io.github.bym.CosmicClipboard.desktop" \
               "$PRIVATE_FLAG"
-        rm -rf "$HOME/.local/share/cosmic-clipboard"
+        rm -rf "$HOME/.local/share/cosmic-clipboard" "$HOME/.config/cosmic-clipboard"
+        rmdir "$HOME/.cache/cosmic-clipboard" 2>/dev/null
         shortcuts="$HOME/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom"
         if [ -f "$shortcuts" ]; then
             sed -i "/cosmic-clipboard/d" "$shortcuts"
