@@ -9,7 +9,8 @@ use cosmic::ApplicationExt;
 
 const ROW_HEIGHT: f32 = 36.0;
 const ROW_SPACING: f32 = 2.0;
-const CHROME_HEIGHT: f32 = 175.0;
+const TAB_HEIGHT: u16 = 30;
+const CHROME_HEIGHT: f32 = 240.0;
 
 pub struct Flags;
 
@@ -407,7 +408,13 @@ impl AppModel {
             .on_submit(|_| Message::Submit)
             .id(self.input_id.clone());
 
-        let tabs = widget::tab_bar::horizontal(&self.tabs).on_activate(Message::TabActivated);
+        let tabs = widget::segmented_button::horizontal(&self.tabs)
+            .minimum_button_width(76)
+            .maximum_button_width(250)
+            .button_height(TAB_HEIGHT)
+            .button_padding([8, 2, 8, 2])
+            .style(cosmic::theme::SegmentedButton::TabBar)
+            .on_activate(Message::TabActivated);
 
         let filtered: Vec<(usize, &Entry)> = self.filtered().collect();
         let mut list = widget::column::with_capacity(filtered.len() + 1).spacing(ROW_SPACING);
