@@ -7,9 +7,11 @@
 ## 功能
 
 - 列表 + 实时搜索过滤（最多显示 400 条）
-- 键盘导航：`↑` / `↓` 移动选中（超出可视区自动滚动），回车粘贴选中项，点击也可粘贴
+- 分类页签：文本 / 图片 / 收藏夹（默认文本），搜索栏下方切换；搜索关键词同时在当前页签内过滤
+- 收藏：每条记录右侧有 ☆ / ⭐ 按钮，点击即可收藏或取消；收藏夹页签只显示已收藏条目
+- 清理历史：全清空 / 保留最近 30 天 / 保留最近 7 天，收藏夹条目不会被清理
+- 键盘导航：`↑` / `↓` 移动选中（超出可视区自动滚动），回车粘贴选中项，点击也可粘贴；`Tab` / `Shift+Tab` 可在页签与星标按钮间移动焦点
 - 回车 / 点击粘贴：从数据库取回内容写入剪切板（`wl-copy`），并经 ydotool 自动注入 `Ctrl+V`
-- 清理历史：全清空 / 保留最近 30 天 / 保留最近 7 天
 - 原生监听：完整枚举 MIME 类型，图片等二进制内容按原始格式保存；带密码提示标记的剪切板内容不入库
 - 隐私模式：`clipctl private on` 后暂停记录新内容
 - 单实例窗口：再次呼出时聚焦已有窗口（DBus 激活）
@@ -38,16 +40,16 @@ cosmic-clipboard 窗口（Super+V）读取展示
 | （无参数） | 打开 GUI 窗口 |
 | `--daemon` | 常驻监听剪切板并入库（systemd 服务运行） |
 | `--count` | 打印历史条目数 |
-| `--clear` | 清空历史 |
-| `--retain DAYS` | 只保留最近 N 天 |
+| `--clear` | 清空历史（保留收藏夹条目） |
+| `--retain DAYS` | 只保留最近 N 天（保留收藏夹条目） |
 | `--import-cliphist [ID...]` | 从 cliphist 导入历史（迁移用，之后可卸载 cliphist）；可列出要跳过的条目 ID |
 
 ## 组成
 
 | 路径 | 说明 |
 | --- | --- |
-| `src/app.rs` | GUI（libcosmic / iced）：搜索、列表、粘贴、清理界面 |
-| `src/db.rs` | SQLite 存储层：入库去重、列表、取内容、清空、保留策略、cliphist 导入 |
+| `src/app.rs` | GUI（libcosmic / iced）：搜索、页签、列表、收藏、粘贴、清理界面 |
+| `src/db.rs` | SQLite 存储层：入库去重、列表、收藏标记、取内容、清空、保留策略、cliphist 导入 |
 | `src/watcher.rs` | data-control 协议守护进程：监听、MIME 归一化、敏感内容过滤、入库 |
 | `src/main.rs` | 入口与子命令分发 |
 | `scripts/cosmic-clipboard-watch.service` | systemd 用户服务，运行 `--daemon` 监听 |
@@ -89,6 +91,7 @@ cosmic-clipboard --import-cliphist
 ## 使用
 
 - `Super+V` 呼出窗口，输入关键词筛选，`↑` / `↓` 选择，回车或点击粘贴，`Esc` 关闭；点其他窗口会自动退出
+- 搜索栏下方用「文本 / 图片 / 收藏夹」页签切换分类（默认文本）；点条目右侧的 ☆ 收藏，⭐ 表示已收藏
 - 命令行管理：`clipctl status`、`clipctl clear`、`clipctl retain 7`、`clipctl private on` 等
 
 ## 常见问题

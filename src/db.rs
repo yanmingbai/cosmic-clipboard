@@ -21,6 +21,9 @@ fn data_dir() -> PathBuf {
 pub struct EntryMeta {
     pub id: i64,
     pub preview: String,
+    pub favorite: bool,
+    pub has_text: bool,
+    pub has_image: bool,
 }
 
 pub struct Db {
@@ -43,7 +46,8 @@ impl Db {
              PRAGMA foreign_keys=ON;
              CREATE TABLE IF NOT EXISTS entries (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 creation INTEGER NOT NULL
+                 creation INTEGER NOT NULL,
+                 favorite INTEGER NOT NULL DEFAULT 0
              );
              CREATE INDEX IF NOT EXISTS idx_entries_creation ON entries(creation DESC);
              CREATE TABLE IF NOT EXISTS contents (
@@ -54,6 +58,20 @@ impl Db {
              );",
         )
         .map_err(|e| e.to_string())?;
+        let has_favorite: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('entries') WHERE name = 'favorite'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)
+            .unwrap_or(false);
+        if !has_favorite {
+            conn.execute_batch(
+                "ALTER TABLE entries ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;",
+            )
+            .map_err(|e| e.to_string())?;
+        }
         Ok(Self { conn })
     }
 
@@ -118,24 +136,51 @@ impl Db {
     }
 
     pub fn list_recent(&self, limit: u32) -> Vec<EntryMeta> {
-        let mut stmt = match self
-            .conn
-            .prepare("SELECT id FROM entries ORDER BY id DESC LIMIT ?1")
-        {
+        let mut stmt = match self.conn.prepare(
+            "SELECT e.id, e.favorite,
+                    EXISTS(SELECT 1 FROM contents c WHERE c.entry_id = e.id AND c.mime IN ('text/plain', 'text/html')),
+                    EXISTS(SELECT 1 FROM contents c WHERE c.entry_id = e.id AND c.mime LIKE 'image/%')
+             FROM entries e ORDER BY e.id DESC LIMIT ?1",
+        ) {
             Ok(s) => s,
             Err(_) => return Vec::new(),
         };
-        let ids: Vec<i64> = stmt
-            .query_map(params![limit], |r| r.get(0))
+        let rows: Vec<(i64, bool, bool, bool)> = stmt
+            .query_map(params![limit], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
             .ok()
             .map(|rows| rows.filter_map(|r| r.ok()).collect())
             .unwrap_or_default();
-        ids.into_iter()
-            .map(|id| EntryMeta {
+        rows.into_iter()
+            .map(|(id, favorite, has_text, has_image)| EntryMeta {
                 id,
                 preview: self.preview(id),
+                favorite,
+                has_text,
+                has_image,
             })
             .collect()
+    }
+
+    pub fn toggle_favorite(&self, id: i64) -> bool {
+        if self
+            .conn
+            .execute(
+                "UPDATE entries SET favorite = 1 - favorite WHERE id = ?1",
+                params![id],
+            )
+            .is_err()
+        {
+            return false;
+        }
+        self.conn
+            .query_row(
+                "SELECT favorite FROM entries WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
     }
 
     fn preview(&self, id: i64) -> String {
@@ -212,14 +257,18 @@ impl Db {
 
     pub fn wipe(&mut self) -> bool {
         self.conn
-            .execute_batch("DELETE FROM contents; DELETE FROM entries;")
-            .is_ok()
+            .execute("DELETE FROM entries WHERE favorite = 0", [])
+            .map(|_| true)
+            .unwrap_or(false)
     }
 
     pub fn retain(&mut self, days: u32) -> bool {
         let cutoff = now_ms() - days as i64 * 86400_000;
         self.conn
-            .execute("DELETE FROM entries WHERE creation < ?1", params![cutoff])
+            .execute(
+                "DELETE FROM entries WHERE favorite = 0 AND creation < ?1",
+                params![cutoff],
+            )
             .map(|_| true)
             .unwrap_or(false)
     }

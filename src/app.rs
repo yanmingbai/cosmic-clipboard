@@ -4,6 +4,7 @@ use cosmic::iced::widget::scrollable::{scroll_to, AbsoluteOffset};
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::prelude::*;
 use cosmic::widget;
+use cosmic::widget::segmented_button::{Entity, SingleSelectModel};
 use cosmic::ApplicationExt;
 
 const ROW_HEIGHT: f32 = 36.0;
@@ -20,6 +21,9 @@ impl cosmic::app::CosmicFlags for Flags {
 struct Entry {
     id: i64,
     preview: String,
+    favorite: bool,
+    has_text: bool,
+    has_image: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -28,11 +32,20 @@ enum Mode {
     Cleanup,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Filter {
+    Text,
+    Image,
+    Favorites,
+}
+
 pub struct AppModel {
     core: Core,
     query: String,
     entries: Vec<Entry>,
     selected: Option<usize>,
+    filter: Filter,
+    tabs: SingleSelectModel,
     mode: Mode,
     input_id: widget::Id,
     scroll_id: widget::Id,
@@ -50,6 +63,8 @@ pub enum Message {
     Submit,
     Paste(i64),
     Hover(usize),
+    ToggleFavorite(i64),
+    TabActivated(Entity),
     OpenCleanup,
     CancelCleanup,
     WipeAll,
@@ -64,10 +79,21 @@ fn load_entries() -> Vec<Entry> {
                 .map(|e| Entry {
                     id: e.id,
                     preview: e.preview,
+                    favorite: e.favorite,
+                    has_text: e.has_text,
+                    has_image: e.has_image,
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn build_tabs() -> SingleSelectModel {
+    let mut tabs = SingleSelectModel::default();
+    tabs.insert().text("文本").data(Filter::Text).activate();
+    tabs.insert().text("图片").data(Filter::Image);
+    tabs.insert().text("收藏夹").data(Filter::Favorites);
+    tabs
 }
 
 fn paste_entry(id: i64) {
@@ -119,6 +145,8 @@ impl cosmic::Application for AppModel {
             query: String::new(),
             entries: load_entries(),
             selected: None,
+            filter: Filter::Text,
+            tabs: build_tabs(),
             mode: Mode::List,
             input_id: widget::Id::unique(),
             scroll_id: widget::Id::unique(),
@@ -199,6 +227,21 @@ impl cosmic::Application for AppModel {
                 std::process::exit(0);
             }
             Message::Hover(pos) => self.selected = Some(pos),
+            Message::ToggleFavorite(id) => {
+                if let Ok(db) = crate::db::Db::open_default() {
+                    db.toggle_favorite(id);
+                }
+                self.entries = load_entries();
+            }
+            Message::TabActivated(entity) => {
+                self.tabs.activate(entity);
+                if let Some(filter) = self.tabs.data::<Filter>(entity) {
+                    self.filter = *filter;
+                }
+                self.selected = None;
+                self.scroll_top = 0.0;
+                return self.scroll_to_y(0.0);
+            }
             Message::OpenCleanup => self.mode = Mode::Cleanup,
             Message::CancelCleanup => self.mode = Mode::List,
             Message::WipeAll => {
@@ -255,10 +298,18 @@ impl cosmic::Application for AppModel {
 impl AppModel {
     fn filtered(&self) -> impl Iterator<Item = (usize, &Entry)> {
         let q = self.query.to_lowercase();
+        let filter = self.filter;
         self.entries
             .iter()
             .enumerate()
-            .filter(move |(_, e)| q.is_empty() || e.preview.to_lowercase().contains(&q))
+            .filter(move |(_, e)| {
+                let kind = match filter {
+                    Filter::Text => e.has_text,
+                    Filter::Image => e.has_image,
+                    Filter::Favorites => e.favorite,
+                };
+                kind && (q.is_empty() || e.preview.to_lowercase().contains(&q))
+            })
             .take(400)
     }
 
@@ -310,32 +361,43 @@ impl AppModel {
 
     fn entry_row<'a>(&'a self, pos: usize, entry: &'a Entry) -> Element<'a, Message> {
         let selected = self.selected == Some(pos);
-        let row = widget::container(
-            widget::text(&entry.preview).wrapping(Wrapping::None),
-        )
-        .padding([0, 12])
-        .height(iced::Length::Fixed(ROW_HEIGHT))
-        .align_y(iced::Alignment::Center)
-        .clip(true)
-        .width(iced::Length::Fill)
-        .style(move |theme: &cosmic::Theme| {
-            let cosmic = theme.cosmic();
-            iced::widget::container::Style {
-                background: selected.then(|| {
-                    iced::Background::Color(
-                        cosmic.background(theme.transparent).component.hover.into(),
-                    )
-                }),
-                border: iced::Border {
-                    radius: cosmic.corner_radii.radius_s.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        });
-        widget::mouse_area(row)
+        let content = widget::row::with_children(vec![
+            widget::mouse_area(
+                widget::text(&entry.preview)
+                    .wrapping(Wrapping::None)
+                    .width(iced::Length::Fill),
+            )
             .on_press(Message::Paste(entry.id))
             .on_enter(Message::Hover(pos))
+            .into(),
+            widget::button::text(if entry.favorite { "⭐" } else { "☆" })
+                .on_press(Message::ToggleFavorite(entry.id))
+                .into(),
+        ])
+        .align_y(iced::Alignment::Center)
+        .spacing(4);
+
+        widget::container(content)
+            .padding([0, 8])
+            .height(iced::Length::Fixed(ROW_HEIGHT))
+            .align_y(iced::Alignment::Center)
+            .clip(true)
+            .width(iced::Length::Fill)
+            .style(move |theme: &cosmic::Theme| {
+                let cosmic = theme.cosmic();
+                iced::widget::container::Style {
+                    background: selected.then(|| {
+                        iced::Background::Color(
+                            cosmic.background(theme.transparent).component.hover.into(),
+                        )
+                    }),
+                    border: iced::Border {
+                        radius: cosmic.corner_radii.radius_s.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            })
             .into()
     }
 
@@ -344,6 +406,8 @@ impl AppModel {
             .on_input(Message::Query)
             .on_submit(|_| Message::Submit)
             .id(self.input_id.clone());
+
+        let tabs = widget::tab_bar::horizontal(&self.tabs).on_activate(Message::TabActivated);
 
         let filtered: Vec<(usize, &Entry)> = self.filtered().collect();
         let mut list = widget::column::with_capacity(filtered.len() + 1).spacing(ROW_SPACING);
@@ -375,16 +439,21 @@ impl AppModel {
         .align_y(iced::Alignment::Center)
         .spacing(8);
 
-        widget::column::with_children(vec![input.into(), scroll.into(), footer.into()])
-            .spacing(12)
-            .into()
+        widget::column::with_children(vec![
+            input.into(),
+            tabs.into(),
+            scroll.into(),
+            footer.into(),
+        ])
+        .spacing(12)
+        .into()
     }
 
     fn cleanup_view(&self) -> Element<'_, Message> {
         let width = iced::Length::Fill;
         let column = widget::column::with_children(vec![
             widget::text::title3("清理剪切板历史").into(),
-            widget::text("清理操作不可撤销").into(),
+            widget::text("清理操作不可撤销，收藏夹条目会被保留").into(),
             widget::button::destructive("全清空（删除全部历史）")
                 .width(width)
                 .on_press(Message::WipeAll)
