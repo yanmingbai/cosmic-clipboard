@@ -66,6 +66,15 @@ enum Filter {
     Favorites,
 }
 
+// 设置页里带弹出列表的控件。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DropdownField {
+    MaxEntries,
+    RetainDays,
+    TrashDays,
+    Lang,
+}
+
 // 同一水平高度的按钮算同一级：级内用左右键，级与级之间只用 Tab。
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum FocusLevel {
@@ -107,6 +116,8 @@ pub struct AppModel {
     scroll_top: f32,
     window_height: f32,
     window_id: Option<iced::window::Id>,
+    // 展开中的下拉框：控件和键盘高亮的选项。
+    open_dropdown: Option<(DropdownField, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -152,6 +163,9 @@ pub enum Message {
     SetTrash(bool),
     SetTrashDays(u32),
     SetLang(Lang),
+    OpenDropdown(DropdownField),
+    CloseDropdown,
+    DropdownPick(DropdownField, usize),
     Noop,
 }
 
@@ -331,6 +345,10 @@ fn multi_id(index: usize) -> widget::Id {
     widget::Id::from(format!("multi-{index}"))
 }
 
+fn dropdown_id(field: DropdownField) -> widget::Id {
+    widget::Id::from(format!("dropdown-{field:?}"))
+}
+
 // 清掉所有焦点：聚焦一个不存在的 id，会把其它可聚焦控件全部取消聚焦。
 fn blur_all() -> Task<Message> {
     iced::widget::operation::focus(widget::Id::new("no-focus"))
@@ -493,6 +511,7 @@ impl cosmic::Application for AppModel {
             scroll_top: 0.0,
             window_height: 640.0,
             window_id: None,
+            open_dropdown: None,
         };
         app.set_header_title(i18n::text(config.lang).title.to_string());
         let focus = widget::text_input::focus(app.input_id.clone());
@@ -511,6 +530,7 @@ impl cosmic::Application for AppModel {
                     self.editing = None;
                     self.multi = false;
                     self.checked.clear();
+                    self.open_dropdown = None;
                     self.focus = FocusLevel::Search;
                     self.scroll_top = 0.0;
                     return Task::batch([
@@ -555,6 +575,28 @@ impl cosmic::Application for AppModel {
                                 widget::text_input::focus(self.input_id.clone()),
                             ]);
                         }
+                    }
+                }
+                // 下拉框展开时键盘归它：上下键换高亮，Esc/Tab 只收起。
+                // 回车交给触发按钮自己（它展开后发的就是选中消息），这里不拦，免得刚展开就被选掉。
+                if let Some((field, highlight)) = self.open_dropdown {
+                    let len = self.dropdown_options(field).0.len();
+                    match &key {
+                        iced::keyboard::Key::Named(Named::Escape)
+                        | iced::keyboard::Key::Named(Named::Tab) => {
+                            self.open_dropdown = None;
+                            // 弹层里的按钮也在焦点链里，不把焦点拉回触发按钮，Tab 会跳到意外的位置。
+                            return widget::button::focus(dropdown_id(field));
+                        }
+                        iced::keyboard::Key::Named(Named::ArrowDown) => {
+                            self.open_dropdown = Some((field, (highlight + 1) % len));
+                            return Task::none();
+                        }
+                        iced::keyboard::Key::Named(Named::ArrowUp) => {
+                            self.open_dropdown = Some((field, (highlight + len - 1) % len));
+                            return Task::none();
+                        }
+                        _ => {}
                     }
                 }
                 match key {
@@ -869,10 +911,12 @@ impl cosmic::Application for AppModel {
             }
             Message::OpenSettings => {
                 self.mode = Mode::Settings;
+                self.open_dropdown = None;
                 self.focus = FocusLevel::Header(0);
             }
             Message::CloseSettings => {
                 self.mode = Mode::List;
+                self.open_dropdown = None;
                 self.focus = FocusLevel::Search;
                 return widget::text_input::focus(self.input_id.clone());
             }
@@ -929,6 +973,50 @@ impl cosmic::Application for AppModel {
                     self.entries = load_entries(lang);
                 }
             }
+            Message::OpenDropdown(field) => {
+                let highlight = self.dropdown_options(field).1.unwrap_or(0);
+                self.open_dropdown = Some((field, highlight));
+                // 焦点留在触发按钮上，展开后回车才会走按钮的选中消息。
+                return widget::button::focus(dropdown_id(field));
+            }
+            Message::CloseDropdown => {
+                self.open_dropdown = None;
+            }
+            Message::DropdownPick(field, index) => {
+                self.open_dropdown = None;
+                let defaults = crate::config::Config::default();
+                let message = match field {
+                    DropdownField::MaxEntries => Message::SetMaxEntries(
+                        crate::config::MAX_ENTRIES_OPTIONS
+                            .get(index)
+                            .copied()
+                            .unwrap_or(defaults.max_entries),
+                    ),
+                    DropdownField::RetainDays => Message::SetRetainDays(
+                        crate::config::RETAIN_DAYS_OPTIONS
+                            .get(index)
+                            .copied()
+                            .unwrap_or(defaults.retain_days),
+                    ),
+                    DropdownField::TrashDays => Message::SetTrashDays(
+                        crate::config::TRASH_DAYS_OPTIONS
+                            .get(index)
+                            .copied()
+                            .unwrap_or(defaults.trash_days),
+                    ),
+                    DropdownField::Lang => Message::SetLang(
+                        i18n::LANGS
+                            .get(index)
+                            .copied()
+                            .unwrap_or(defaults.lang),
+                    ),
+                };
+                return Task::batch([
+                    self.update(message),
+                    // 收起弹层后焦点会丢，重新落回触发按钮才能接着用键盘。
+                    widget::button::focus(dropdown_id(field)),
+                ]);
+            }
             Message::Noop => {}
         }
         Task::none()
@@ -982,6 +1070,107 @@ impl cosmic::Application for AppModel {
 }
 
 impl AppModel {
+    // 下拉框的选项文案和当前值所在的序号。
+    fn dropdown_options(&self, field: DropdownField) -> (Vec<String>, Option<usize>) {
+        let t = i18n::text(self.config.lang);
+        match field {
+            DropdownField::MaxEntries => (
+                crate::config::MAX_ENTRIES_OPTIONS
+                    .iter()
+                    .map(|max| {
+                        if *max == 0 {
+                            t.forever.to_string()
+                        } else {
+                            max.to_string()
+                        }
+                    })
+                    .collect(),
+                crate::config::MAX_ENTRIES_OPTIONS
+                    .iter()
+                    .position(|max| *max == self.config.max_entries),
+            ),
+            DropdownField::RetainDays => (
+                crate::config::RETAIN_DAYS_OPTIONS
+                    .iter()
+                    .map(|days| {
+                        if *days == 0 {
+                            t.never.to_string()
+                        } else {
+                            i18n::fill(t.days, &days.to_string())
+                        }
+                    })
+                    .collect(),
+                crate::config::RETAIN_DAYS_OPTIONS
+                    .iter()
+                    .position(|days| *days == self.config.retain_days),
+            ),
+            DropdownField::TrashDays => (
+                crate::config::TRASH_DAYS_OPTIONS
+                    .iter()
+                    .map(|days| i18n::fill(t.days, &days.to_string()))
+                    .collect(),
+                crate::config::TRASH_DAYS_OPTIONS
+                    .iter()
+                    .position(|days| *days == self.config.trash_days),
+            ),
+            DropdownField::Lang => (
+                i18n::LANGS
+                    .iter()
+                    .map(|lang| lang.native().to_string())
+                    .collect(),
+                i18n::LANGS
+                    .iter()
+                    .position(|lang| *lang == self.config.lang),
+            ),
+        }
+    }
+
+    // 自绘下拉框：触发按钮可聚焦，展开后由键盘和鼠标共用同一个选中动作。
+    fn dropdown_control(&self, field: DropdownField) -> Element<'_, Message> {
+        let (labels, selected) = self.dropdown_options(field);
+        let highlight = self
+            .open_dropdown
+            .filter(|(open, _)| *open == field)
+            .map(|(_, index)| index);
+        let label = selected
+            .and_then(|index| labels.get(index))
+            .cloned()
+            .unwrap_or_default();
+        let trigger = widget::button::standard(label)
+            .id(dropdown_id(field))
+            .trailing_icon(widget::icon::from_name("pan-down-symbolic").size(16).handle())
+            .on_press(match highlight {
+                Some(index) => Message::DropdownPick(field, index),
+                None => Message::OpenDropdown(field),
+            });
+        let Some(highlight) = highlight else {
+            return trigger.into();
+        };
+        let items: Vec<Element<'_, Message>> = labels
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let button = if index == highlight {
+                    widget::button::standard(text.clone())
+                } else {
+                    widget::button::text(text.clone())
+                };
+                button
+                    .width(iced::Length::Fill)
+                    .on_press(Message::DropdownPick(field, index))
+                    .into()
+            })
+            .collect();
+        let menu = widget::container(widget::column::with_children(items).spacing(2))
+            .padding(4)
+            .class(cosmic::theme::Container::Dropdown);
+        widget::popover(trigger)
+            .popup(menu)
+            .position(cosmic::widget::popover::Position::Bottom)
+            .on_close(Message::CloseDropdown)
+            .into()
+    }
+
     // 手动删除：开着回收站就软删除，关掉才直接物理删除。
     fn remove_entry(&self, db: &crate::db::Db, id: i64) {
         if self.config.trash {
@@ -1912,61 +2101,13 @@ impl AppModel {
                 .spacing(4),
             );
 
-        let defaults = crate::config::Config::default();
-
-        let max_labels: Vec<String> = crate::config::MAX_ENTRIES_OPTIONS
-            .iter()
-            .map(|max| {
-                if *max == 0 {
-                    t.forever.to_string()
-                } else {
-                    max.to_string()
-                }
-            })
-            .collect();
         let max_entries = widget::settings::item::builder(t.max_entries)
             .description(t.max_entries_desc)
-            .control(widget::dropdown(
-                max_labels,
-                crate::config::MAX_ENTRIES_OPTIONS
-                    .iter()
-                    .position(|max| *max == self.config.max_entries),
-                move |index| {
-                    Message::SetMaxEntries(
-                        crate::config::MAX_ENTRIES_OPTIONS
-                            .get(index)
-                            .copied()
-                            .unwrap_or(defaults.max_entries),
-                    )
-                },
-            ));
+            .control(self.dropdown_control(DropdownField::MaxEntries));
 
-        let retain_labels: Vec<String> = crate::config::RETAIN_DAYS_OPTIONS
-            .iter()
-            .map(|days| {
-                if *days == 0 {
-                    t.never.to_string()
-                } else {
-                    i18n::fill(t.days, &days.to_string())
-                }
-            })
-            .collect();
         let retain = widget::settings::item::builder(t.auto_clean)
             .description(t.auto_clean_desc)
-            .control(widget::dropdown(
-                retain_labels,
-                crate::config::RETAIN_DAYS_OPTIONS
-                    .iter()
-                    .position(|days| *days == self.config.retain_days),
-                move |index| {
-                    Message::SetRetainDays(
-                        crate::config::RETAIN_DAYS_OPTIONS
-                            .get(index)
-                            .copied()
-                            .unwrap_or(defaults.retain_days),
-                    )
-                },
-            ));
+            .control(self.dropdown_control(DropdownField::RetainDays));
 
         let trash = widget::settings::item::builder(t.trash)
             .description(t.trash_desc)
@@ -1986,26 +2127,9 @@ impl AppModel {
                 .spacing(4),
             );
 
-        let trash_days_labels: Vec<String> = crate::config::TRASH_DAYS_OPTIONS
-            .iter()
-            .map(|days| i18n::fill(t.days, &days.to_string()))
-            .collect();
         let trash_days = widget::settings::item::builder(t.trash_days)
             .description(t.trash_days_desc)
-            .control(widget::dropdown(
-                trash_days_labels,
-                crate::config::TRASH_DAYS_OPTIONS
-                    .iter()
-                    .position(|days| *days == self.config.trash_days),
-                move |index| {
-                    Message::SetTrashDays(
-                        crate::config::TRASH_DAYS_OPTIONS
-                            .get(index)
-                            .copied()
-                            .unwrap_or(defaults.trash_days),
-                    )
-                },
-            ));
+            .control(self.dropdown_control(DropdownField::TrashDays));
 
         let record_section = widget::settings::section()
             .title(t.section_record)
@@ -2015,15 +2139,9 @@ impl AppModel {
             .add(trash)
             .add(trash_days);
 
-        let names: Vec<&'static str> = i18n::LANGS.iter().map(|lang| lang.native()).collect();
-        let selected = i18n::LANGS
-            .iter()
-            .position(|lang| *lang == self.config.lang);
         let language = widget::settings::item::builder(t.language)
             .description(t.language_desc)
-            .control(widget::dropdown(names, selected, |index| {
-                Message::SetLang(i18n::LANGS.get(index).copied().unwrap_or(Lang::ZhCn))
-            }));
+            .control(self.dropdown_control(DropdownField::Lang));
 
         let interface_section = widget::settings::section()
             .title(t.section_interface)
