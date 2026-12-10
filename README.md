@@ -104,6 +104,7 @@ sh scripts/install.sh
 | --- | --- |
 | `--no-build` | 跳过构建，直接安装已有的 `target/release/cosmic-clipboard` |
 | `--no-shortcut` | 不修改快捷键配置 |
+| `--system` | 额外用 `sudo` 把桌面入口与图标装到 `/usr/share`，让应用出现在 COSMIC 应用列表的「工具」页签（主页只显示不属于任何分类的应用） |
 | `-h` / `--help` | 显示帮助 |
 
 安装前缀可用环境变量覆盖：`PREFIX=/usr/local sh scripts/install.sh`。
@@ -135,4 +136,4 @@ cosmic-clipboard --import-cliphist
 clipctl uninstall
 ```
 
-会停止并删除服务、可执行文件、桌面入口、应用图标、数据库目录和 `Super+V` 快捷键；根据提示可用 `apt remove` 移除依赖包。
+会停止并删除服务、可执行文件、桌面入口、应用图标、数据库目录和 `Super+V` 快捷键；用 `--system` 装到 `/usr/share` 的桌面入口与图标也会一并删除（需要 `sudo`）；根据提示可用 `apt remove` 移除依赖包。

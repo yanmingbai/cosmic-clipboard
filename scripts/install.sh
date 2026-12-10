@@ -10,14 +10,17 @@ SHORTCUTS="$HOME/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom"
 
 build=1
 shortcut=1
+system=0
 for arg in "$@"; do
     case "$arg" in
         --no-build) build=0 ;;
         --no-shortcut) shortcut=0 ;;
+        --system) system=1 ;;
         -h|--help)
-            echo "用法: install.sh [--no-build] [--no-shortcut]"
+            echo "用法: install.sh [--no-build] [--no-shortcut] [--system]"
             echo "  --no-build     跳过 cargo build --release，直接使用已有产物"
             echo "  --no-shortcut  不修改 COSMIC 自定义快捷键"
+            echo "  --system       额外用 sudo 把桌面入口与图标装到 /usr/share，使其出现在 COSMIC 应用列表"
             exit 0
             ;;
         *)
@@ -74,6 +77,15 @@ if [ "$shortcut" = 1 ]; then
         rm -f "$tmp"
         echo "已绑定 Super+V"
     fi
+fi
+
+if [ "$system" = 1 ]; then
+    sudo install -Dm644 "$PREFIX/share/applications/$APP_ID.desktop" \
+        "/usr/share/applications/$APP_ID.desktop"
+    sudo install -Dm644 "$ROOT/data/icons/$APP_ID.svg" \
+        "/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
+    sudo gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null
+    echo "已安装到系统目录：/usr/share/applications/$APP_ID.desktop"
 fi
 
 echo "安装完成：$PREFIX/bin/cosmic-clipboard"

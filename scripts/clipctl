@@ -60,6 +60,13 @@ case "${1:-status}" in
               "$PRIVATE_FLAG"
         rm -rf "$HOME/.local/share/cosmic-clipboard" "$HOME/.config/cosmic-clipboard"
         rmdir "$HOME/.cache/cosmic-clipboard" 2>/dev/null
+        sys_desktop="/usr/share/applications/io.github.bym.CosmicClipboard.desktop"
+        sys_icon="/usr/share/icons/hicolor/scalable/apps/io.github.bym.CosmicClipboard.svg"
+        if [ -f "$sys_desktop" ] || [ -f "$sys_icon" ]; then
+            sudo rm -f "$sys_desktop" "$sys_icon"
+            sudo gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null
+            echo "系统目录下的桌面入口与图标已移除"
+        fi
         shortcuts="$HOME/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom"
         if [ -f "$shortcuts" ]; then
             sed -i "/cosmic-clipboard/d" "$shortcuts"
