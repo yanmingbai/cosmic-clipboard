@@ -2011,10 +2011,13 @@ impl AppModel {
                 .width(width)
                 .on_press(Message::OpenTrash)
                 .into(),
-            widget::button::text(t.back)
-                .width(width)
-                .on_press(Message::CancelCleanup)
-                .into(),
+            widget::row::with_children(vec![
+                widget::Space::new().width(iced::Length::Fill).into(),
+                widget::button::standard(t.back)
+                    .on_press(Message::CancelCleanup)
+                    .into(),
+            ])
+            .into(),
         ])
         .spacing(12);
 
