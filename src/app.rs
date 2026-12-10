@@ -762,29 +762,15 @@ impl AppModel {
             .add(max_entries)
             .add(retain);
 
-        let language = widget::column::with_children(vec![
-            widget::text::body(t.language).into(),
-            widget::text::caption(t.language_desc).into(),
-            widget::flex_row(
-                i18n::LANGS
-                    .iter()
-                    .map(|lang| {
-                        choice(
-                            lang.native().to_string(),
-                            self.config.lang == *lang,
-                            Message::SetLang(*lang),
-                        )
-                    })
-                    .collect(),
-            )
-            .min_item_width(96.0)
-            .column_spacing(4)
-            .row_spacing(4)
-            .width(iced::Length::Fill)
-            .into(),
-        ])
-        .spacing(4)
-        .width(iced::Length::Fill);
+        let names: Vec<&'static str> = i18n::LANGS.iter().map(|lang| lang.native()).collect();
+        let selected = i18n::LANGS
+            .iter()
+            .position(|lang| *lang == self.config.lang);
+        let language = widget::settings::item::builder(t.language)
+            .description(t.language_desc)
+            .control(widget::dropdown(names, selected, |index| {
+                Message::SetLang(i18n::LANGS.get(index).copied().unwrap_or(Lang::ZhCn))
+            }));
 
         let interface_section = widget::settings::section()
             .title(t.section_interface)
