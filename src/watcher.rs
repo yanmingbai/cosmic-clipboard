@@ -24,6 +24,8 @@ pub fn run() -> Result<(), String> {
         db.retain(config.retain_days);
     }
     db.prune(config.max_entries);
+    // 回收站里的条目只按自己的保留期清理，不受开关影响。
+    db.purge_trash(config.trash_days);
     let conn = Connection::connect_to_env().map_err(|e| format!("连接 Wayland 失败: {e}"))?;
     let (globals, mut queue) =
         registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
@@ -214,6 +216,7 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for State {
                             state.db.retain(config.retain_days);
                         }
                         state.db.prune(config.max_entries);
+                        state.db.purge_trash(config.trash_days);
                     }
                 }
                 offer.destroy();

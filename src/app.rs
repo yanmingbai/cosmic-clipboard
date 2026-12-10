@@ -55,6 +55,7 @@ enum Mode {
     List,
     Cleanup,
     Settings,
+    Trash,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,11 +140,17 @@ pub enum Message {
     CancelCleanup,
     WipeAll,
     Retain(u32),
+    OpenTrash,
+    RestoreEntry(i64),
+    PurgeEntry(i64),
+    EmptyTrash,
     OpenSettings,
     CloseSettings,
     SetPrivate(bool),
     SetMaxEntries(i64),
     SetRetainDays(u32),
+    SetTrash(bool),
+    SetTrashDays(u32),
     SetLang(Lang),
     Noop,
 }
@@ -497,6 +504,7 @@ impl cosmic::Application for AppModel {
             Message::WindowEvent(id, event) => {
                 self.window_id = Some(id);
                 if event == iced::window::Event::Focused {
+                    self.purge_expired_trash();
                     self.entries = load_entries(self.config.lang);
                     self.selected = None;
                     self.expanded = None;
@@ -751,7 +759,7 @@ impl cosmic::Application for AppModel {
                 }
                 if let Ok(db) = crate::db::Db::open_default() {
                     for id in &self.checked {
-                        db.delete_entry(*id);
+                        self.remove_entry(&db, *id);
                     }
                 }
                 self.entries = load_entries(self.config.lang);
@@ -780,7 +788,7 @@ impl cosmic::Application for AppModel {
             }
             Message::DeleteEntry(id) => {
                 if let Ok(db) = crate::db::Db::open_default() {
-                    db.delete_entry(id);
+                    self.remove_entry(&db, id);
                 }
                 let index = self
                     .filtered()
@@ -839,6 +847,26 @@ impl cosmic::Application for AppModel {
                 self.focus = FocusLevel::Search;
                 return widget::text_input::focus(self.input_id.clone());
             }
+            Message::OpenTrash => {
+                self.purge_expired_trash();
+                self.mode = Mode::Trash;
+            }
+            Message::RestoreEntry(id) => {
+                if let Ok(db) = crate::db::Db::open_default() {
+                    db.restore_entry(id);
+                }
+                self.entries = load_entries(self.config.lang);
+            }
+            Message::PurgeEntry(id) => {
+                if let Ok(db) = crate::db::Db::open_default() {
+                    db.purge_entry(id);
+                }
+            }
+            Message::EmptyTrash => {
+                if let Ok(db) = crate::db::Db::open_default() {
+                    db.empty_trash();
+                }
+            }
             Message::OpenSettings => {
                 self.mode = Mode::Settings;
                 self.focus = FocusLevel::Header(0);
@@ -871,6 +899,16 @@ impl cosmic::Application for AppModel {
                         }
                         self.entries = load_entries(self.config.lang);
                     }
+                }
+            }
+            Message::SetTrash(on) => {
+                self.config.trash = on;
+                let _ = crate::config::save(&self.config);
+            }
+            Message::SetTrashDays(days) => {
+                self.config.trash_days = days;
+                if crate::config::save(&self.config).is_ok() {
+                    self.purge_expired_trash();
                 }
             }
             Message::SetLang(lang) => {
@@ -933,6 +971,7 @@ impl cosmic::Application for AppModel {
             Mode::List => self.list_view(),
             Mode::Cleanup => self.cleanup_view(),
             Mode::Settings => self.settings_view(),
+            Mode::Trash => self.trash_view(),
         };
         widget::container(content)
             .padding([16, 6, 16, 16])
@@ -943,6 +982,22 @@ impl cosmic::Application for AppModel {
 }
 
 impl AppModel {
+    // 手动删除：开着回收站就软删除，关掉才直接物理删除。
+    fn remove_entry(&self, db: &crate::db::Db, id: i64) {
+        if self.config.trash {
+            db.trash_entry(id);
+        } else {
+            db.delete_entry(id);
+        }
+    }
+
+    // 回收站里超过保留天数的条目顺手清掉；开关关着也照清。
+    fn purge_expired_trash(&self) {
+        if let Ok(db) = crate::db::Db::open_default() {
+            db.purge_trash(self.config.trash_days);
+        }
+    }
+
     fn activate_tab(&mut self, entity: Entity) -> Task<Message> {
         self.tabs.activate(entity);
         if let Some(filter) = self.tabs.data::<Filter>(entity) {
@@ -1763,6 +1818,10 @@ impl AppModel {
                 .width(width)
                 .on_press(Message::Retain(7))
                 .into(),
+            widget::button::standard(t.trash_open)
+                .width(width)
+                .on_press(Message::OpenTrash)
+                .into(),
             widget::button::text(t.back)
                 .width(width)
                 .on_press(Message::CancelCleanup)
@@ -1774,6 +1833,62 @@ impl AppModel {
             .width(iced::Length::Fill)
             .height(iced::Length::Fill)
             .into()
+    }
+
+    // 回收站：每条可恢复或彻底删除，底部可整箱清空。焦点交给原生 Tab 导航。
+    fn trash_view(&self) -> Element<'_, Message> {
+        let t = i18n::text(self.config.lang);
+        let entries = crate::db::Db::open_default()
+            .map(|db| db.list_trash(200))
+            .unwrap_or_default();
+        let mut list = widget::column::with_capacity(entries.len()).spacing(ROW_SPACING);
+        if entries.is_empty() {
+            list = list.push(widget::container(widget::text(t.trash_none)).padding(24));
+        } else {
+            for entry in &entries {
+                let preview = if entry.files.is_empty() {
+                    entry.preview.clone()
+                } else {
+                    file_preview(self.config.lang, &entry.files)
+                };
+                list = list.push(
+                    widget::row::with_children(vec![
+                        widget::text(preview)
+                            .wrapping(Wrapping::None)
+                            .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
+                            .width(iced::Length::Fill)
+                            .into(),
+                        widget::button::standard(t.trash_restore)
+                            .on_press(Message::RestoreEntry(entry.id))
+                            .into(),
+                        widget::button::destructive(t.trash_purge)
+                            .on_press(Message::PurgeEntry(entry.id))
+                            .into(),
+                    ])
+                    .align_y(iced::Alignment::Center)
+                    .spacing(8),
+                );
+            }
+        }
+
+        widget::column::with_children(vec![
+            widget::text::title3(t.trash).into(),
+            widget::scrollable(list)
+                .height(iced::Length::Fill)
+                .into(),
+            widget::row::with_children(vec![
+                widget::button::destructive(t.trash_empty)
+                    .on_press(Message::EmptyTrash)
+                    .into(),
+                widget::Space::new().width(iced::Length::Fill).into(),
+                widget::button::standard(t.back)
+                    .on_press(Message::CancelCleanup)
+                    .into(),
+            ])
+            .into(),
+        ])
+        .spacing(12)
+        .into()
     }
 
     fn settings_view(&self) -> Element<'_, Message> {
@@ -1830,11 +1945,46 @@ impl AppModel {
                 .spacing(4),
             );
 
+        let trash = widget::settings::item::builder(t.trash)
+            .description(t.trash_desc)
+            .control(
+                widget::row::with_children(vec![
+                    choice(
+                        t.on.to_string(),
+                        self.config.trash,
+                        Message::SetTrash(true),
+                    ),
+                    choice(
+                        t.off.to_string(),
+                        !self.config.trash,
+                        Message::SetTrash(false),
+                    ),
+                ])
+                .spacing(4),
+            );
+
+        let trash_days = widget::settings::item::builder(t.trash_days)
+            .description(t.trash_days_desc)
+            .control(
+                widget::row::with_children(crate::config::TRASH_DAYS_OPTIONS.iter().map(
+                    |days| {
+                        choice(
+                            i18n::fill(t.days, &days.to_string()),
+                            self.config.trash_days == *days,
+                            Message::SetTrashDays(*days),
+                        )
+                    },
+                ))
+                .spacing(4),
+            );
+
         let record_section = widget::settings::section()
             .title(t.section_record)
             .add(private)
             .add(max_entries)
-            .add(retain);
+            .add(retain)
+            .add(trash)
+            .add(trash_days);
 
         let names: Vec<&'static str> = i18n::LANGS.iter().map(|lang| lang.native()).collect();
         let selected = i18n::LANGS

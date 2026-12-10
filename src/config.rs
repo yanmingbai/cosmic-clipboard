@@ -4,11 +4,14 @@ use crate::i18n::Lang;
 
 pub const MAX_ENTRIES_OPTIONS: [i64; 4] = [100, 200, 500, 1000];
 pub const RETAIN_DAYS_OPTIONS: [u32; 4] = [0, 7, 30, 90];
+pub const TRASH_DAYS_OPTIONS: [u32; 3] = [7, 30, 90];
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Config {
     pub max_entries: i64,
     pub retain_days: u32,
+    pub trash: bool,
+    pub trash_days: u32,
     pub lang: Lang,
 }
 
@@ -17,6 +20,8 @@ impl Default for Config {
         Self {
             max_entries: 500,
             retain_days: 0,
+            trash: true,
+            trash_days: 30,
             lang: Lang::ZhCn,
         }
     }
@@ -56,6 +61,12 @@ pub fn load() -> Config {
                     config.retain_days = v;
                 }
             }
+            "trash" => config.trash = matches!(value.trim(), "1" | "true" | "on"),
+            "trash_days" => {
+                if let Ok(v) = value.trim().parse() {
+                    config.trash_days = v;
+                }
+            }
             "lang" => config.lang = Lang::from_code(value),
             _ => {}
         }
@@ -69,9 +80,11 @@ pub fn save(config: &Config) -> Result<(), String> {
     std::fs::write(
         dir.join("settings.conf"),
         format!(
-            "max_entries = {}\nretain_days = {}\nlang = {}\n",
+            "max_entries = {}\nretain_days = {}\ntrash = {}\ntrash_days = {}\nlang = {}\n",
             config.max_entries,
             config.retain_days,
+            if config.trash { 1 } else { 0 },
+            config.trash_days,
             config.lang.code()
         ),
     )

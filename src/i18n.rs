@@ -99,6 +99,15 @@ pub struct Text {
     pub multi_none: &'static str,
     pub multi_merge: &'static str,
     pub multi_cancel: &'static str,
+    pub trash: &'static str,
+    pub trash_desc: &'static str,
+    pub trash_days: &'static str,
+    pub trash_days_desc: &'static str,
+    pub trash_open: &'static str,
+    pub trash_empty: &'static str,
+    pub trash_restore: &'static str,
+    pub trash_purge: &'static str,
+    pub trash_none: &'static str,
 }
 
 const ZH: Text = Text {
@@ -148,6 +157,15 @@ const ZH: Text = Text {
     multi_none: "取消全选",
     multi_merge: "合并",
     multi_cancel: "取消",
+    trash: "回收站",
+    trash_desc: "删除的条目先进回收站，可以恢复",
+    trash_days: "回收站保留",
+    trash_days_desc: "超过天数的条目自动彻底删除",
+    trash_open: "打开回收站",
+    trash_empty: "清空回收站",
+    trash_restore: "恢复",
+    trash_purge: "彻底删除",
+    trash_none: "回收站为空",
 };
 
 const EN: Text = Text {
@@ -197,6 +215,15 @@ const EN: Text = Text {
     multi_none: "Deselect all",
     multi_merge: "Merge",
     multi_cancel: "Cancel",
+    trash: "Recycle bin",
+    trash_desc: "Deleted entries go to the recycle bin first and can be restored",
+    trash_days: "Recycle bin retention",
+    trash_days_desc: "Older entries are permanently deleted",
+    trash_open: "Open recycle bin",
+    trash_empty: "Empty recycle bin",
+    trash_restore: "Restore",
+    trash_purge: "Delete permanently",
+    trash_none: "The recycle bin is empty",
 };
 
 const JA: Text = Text {
@@ -246,6 +273,15 @@ const JA: Text = Text {
     multi_none: "選択解除",
     multi_merge: "結合",
     multi_cancel: "キャンセル",
+    trash: "ごみ箱",
+    trash_desc: "削除した項目はまずごみ箱に入り、復元できます",
+    trash_days: "ごみ箱の保持期間",
+    trash_days_desc: "期間を超えた項目は完全に削除されます",
+    trash_open: "ごみ箱を開く",
+    trash_empty: "ごみ箱を空にする",
+    trash_restore: "復元",
+    trash_purge: "完全に削除",
+    trash_none: "ごみ箱は空です",
 };
 
 const KO: Text = Text {
@@ -295,6 +331,15 @@ const KO: Text = Text {
     multi_none: "선택 해제",
     multi_merge: "병합",
     multi_cancel: "취소",
+    trash: "휴지통",
+    trash_desc: "삭제한 항목은 먼저 휴지통에 들어가며 복원할 수 있습니다",
+    trash_days: "휴지통 보관 기간",
+    trash_days_desc: "기간이 지난 항목은 영구 삭제됩니다",
+    trash_open: "휴지통 열기",
+    trash_empty: "휴지통 비우기",
+    trash_restore: "복원",
+    trash_purge: "영구 삭제",
+    trash_none: "휴지통이 비어 있습니다",
 };
 
 const DE: Text = Text {
@@ -344,6 +389,15 @@ const DE: Text = Text {
     multi_none: "Auswahl aufheben",
     multi_merge: "Zusammenführen",
     multi_cancel: "Abbrechen",
+    trash: "Papierkorb",
+    trash_desc: "Gelöschte Einträge landen zuerst im Papierkorb und können wiederhergestellt werden",
+    trash_days: "Aufbewahrung im Papierkorb",
+    trash_days_desc: "Ältere Einträge werden endgültig gelöscht",
+    trash_open: "Papierkorb öffnen",
+    trash_empty: "Papierkorb leeren",
+    trash_restore: "Wiederherstellen",
+    trash_purge: "Endgültig löschen",
+    trash_none: "Der Papierkorb ist leer",
 };
 
 const FR: Text = Text {
@@ -393,6 +447,15 @@ const FR: Text = Text {
     multi_none: "Tout désélectionner",
     multi_merge: "Fusionner",
     multi_cancel: "Annuler",
+    trash: "Corbeille",
+    trash_desc: "Les éléments supprimés vont d'abord dans la corbeille et peuvent être restaurés",
+    trash_days: "Conservation de la corbeille",
+    trash_days_desc: "Les éléments plus anciens sont supprimés définitivement",
+    trash_open: "Ouvrir la corbeille",
+    trash_empty: "Vider la corbeille",
+    trash_restore: "Restaurer",
+    trash_purge: "Supprimer définitivement",
+    trash_none: "La corbeille est vide",
 };
 
 const ES: Text = Text {
@@ -442,6 +505,15 @@ const ES: Text = Text {
     multi_none: "Deseleccionar todo",
     multi_merge: "Combinar",
     multi_cancel: "Cancelar",
+    trash: "Papelera",
+    trash_desc: "Los elementos eliminados van primero a la papelera y se pueden restaurar",
+    trash_days: "Conservación de la papelera",
+    trash_days_desc: "Los elementos más antiguos se eliminan definitivamente",
+    trash_open: "Abrir papelera",
+    trash_empty: "Vaciar papelera",
+    trash_restore: "Restaurar",
+    trash_purge: "Eliminar definitivamente",
+    trash_none: "La papelera está vacía",
 };
 
 pub fn text(lang: Lang) -> &'static Text {

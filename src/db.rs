@@ -19,7 +19,8 @@ fn data_dir() -> PathBuf {
 }
 
 // 收藏条目与文件条目不参与任何自动或手动清理；置顶条目不在此列，仍会被清理。
-const UNPROTECTED: &str = "favorite = 0 AND id NOT IN
+// 回收站里的条目只按回收站自己的保留期清理，清理历史不动它们。
+const UNPROTECTED: &str = "deleted_at IS NULL AND favorite = 0 AND id NOT IN
     (SELECT entry_id FROM contents WHERE mime IN ('text/uri-list', 'x-special/gnome-copied-files'))";
 
 pub struct EntryMeta {
@@ -81,6 +82,19 @@ impl Db {
                 .map_err(|e| e.to_string())?;
             }
         }
+        // 回收站：NULL 表示正常条目，非 NULL 是被删进回收站的时间戳。
+        let has_deleted_at: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('entries') WHERE name = 'deleted_at'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)
+            .unwrap_or(false);
+        if !has_deleted_at {
+            conn.execute_batch("ALTER TABLE entries ADD COLUMN deleted_at INTEGER;")
+                .map_err(|e| e.to_string())?;
+        }
         Ok(Self { conn })
     }
 
@@ -106,8 +120,8 @@ impl Db {
     fn newest_content(&self, mime: &str) -> Option<Vec<u8>> {
         self.conn
             .query_row(
-                "SELECT c.content FROM contents c
-                 WHERE c.mime = ?1
+                "SELECT c.content FROM contents c JOIN entries e ON e.id = c.entry_id
+                 WHERE c.mime = ?1 AND e.deleted_at IS NULL
                  ORDER BY c.entry_id DESC LIMIT 1",
                 params![mime],
                 |r| r.get::<_, Vec<u8>>(0),
@@ -149,13 +163,22 @@ impl Db {
     }
 
     pub fn list_recent(&self, limit: u32) -> Vec<EntryMeta> {
-        let mut stmt = match self.conn.prepare(
+        self.list_entries("e.deleted_at IS NULL", "e.pinned DESC, e.id DESC", limit)
+    }
+
+    // 回收站里的条目，最近删的排在前面。
+    pub fn list_trash(&self, limit: u32) -> Vec<EntryMeta> {
+        self.list_entries("e.deleted_at IS NOT NULL", "e.deleted_at DESC", limit)
+    }
+
+    fn list_entries(&self, filter: &str, order: &str, limit: u32) -> Vec<EntryMeta> {
+        let mut stmt = match self.conn.prepare(&format!(
             "SELECT e.id, e.favorite, e.pinned,
                     EXISTS(SELECT 1 FROM contents c WHERE c.entry_id = e.id AND c.mime IN ('text/plain', 'text/html')),
                     EXISTS(SELECT 1 FROM contents c WHERE c.entry_id = e.id AND c.mime LIKE 'image/%'),
                     EXISTS(SELECT 1 FROM contents c WHERE c.entry_id = e.id AND c.mime IN ('text/uri-list', 'x-special/gnome-copied-files'))
-             FROM entries e ORDER BY e.pinned DESC, e.id DESC LIMIT ?1",
-        ) {
+             FROM entries e WHERE {filter} ORDER BY {order} LIMIT ?1"
+        )) {
             Ok(s) => s,
             Err(_) => return Vec::new(),
         };
@@ -259,6 +282,57 @@ impl Db {
             .unwrap_or(false)
     }
 
+    // 软删除：条目进回收站，收藏、置顶等状态原样保留。
+    pub fn trash_entry(&self, id: i64) -> bool {
+        self.conn
+            .execute(
+                "UPDATE entries SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+                params![id, now_ms()],
+            )
+            .map(|changed| changed > 0)
+            .unwrap_or(false)
+    }
+
+    pub fn restore_entry(&self, id: i64) -> bool {
+        self.conn
+            .execute(
+                "UPDATE entries SET deleted_at = NULL WHERE id = ?1 AND deleted_at IS NOT NULL",
+                params![id],
+            )
+            .map(|changed| changed > 0)
+            .unwrap_or(false)
+    }
+
+    // 彻底删除回收站里的一条。
+    pub fn purge_entry(&self, id: i64) -> bool {
+        self.conn
+            .execute(
+                "DELETE FROM entries WHERE id = ?1 AND deleted_at IS NOT NULL",
+                params![id],
+            )
+            .map(|changed| changed > 0)
+            .unwrap_or(false)
+    }
+
+    // 清掉回收站里超过保留天数的条目。
+    pub fn purge_trash(&self, days: u32) -> bool {
+        let cutoff = now_ms() - days as i64 * 86400_000;
+        self.conn
+            .execute(
+                "DELETE FROM entries WHERE deleted_at IS NOT NULL AND deleted_at < ?1",
+                params![cutoff],
+            )
+            .map(|_| true)
+            .unwrap_or(false)
+    }
+
+    pub fn empty_trash(&self) -> bool {
+        self.conn
+            .execute("DELETE FROM entries WHERE deleted_at IS NOT NULL", [])
+            .map(|_| true)
+            .unwrap_or(false)
+    }
+
     // 改写条目的文本内容；旧文本连同 text/html 一起删掉，避免留下过期副本。
     pub fn update_text(&mut self, id: i64, text: &str) -> bool {
         let Ok(tx) = self.conn.transaction() else {
@@ -351,7 +425,11 @@ impl Db {
 
     pub fn count(&self) -> i64 {
         self.conn
-            .query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM entries WHERE deleted_at IS NULL",
+                [],
+                |r| r.get(0),
+            )
             .unwrap_or(0)
     }
 
@@ -378,7 +456,7 @@ impl Db {
             .execute(
                 &format!(
                     "DELETE FROM entries WHERE {UNPROTECTED} AND id NOT IN
-                     (SELECT id FROM entries ORDER BY id DESC LIMIT ?1)"
+                     (SELECT id FROM entries WHERE deleted_at IS NULL ORDER BY id DESC LIMIT ?1)"
                 ),
                 params![max],
             )
@@ -591,6 +669,16 @@ mod tests {
                 )
                 .unwrap();
         }
+
+        fn set_deleted_at(&self, id: i64, days_ago: i64) {
+            self.db
+                .conn
+                .execute(
+                    "UPDATE entries SET deleted_at = ?1 WHERE id = ?2",
+                    params![now_ms() - days_ago * 86400_000, id],
+                )
+                .unwrap();
+        }
     }
 
     impl Drop for TempDb {
@@ -792,5 +880,47 @@ mod tests {
             vec!["/tmp/a b.txt".to_string(), "/tmp/c.txt".to_string()]
         );
         assert!(parse_file_uris("https://example.com").is_empty());
+    }
+
+    #[test]
+    fn trashed_entries_leave_the_list_and_come_back_on_restore() {
+        let mut t = TempDb::new("trash");
+        t.text("a");
+        t.text("b");
+        assert!(t.db.trash_entry(2));
+        assert_eq!(t.db.count(), 1);
+        assert_eq!(t.db.list_trash(10).len(), 1);
+        assert!(t.db.list_recent(10).iter().all(|e| e.id != 2));
+        assert_eq!(t.db.list_trash(10)[0].id, 2);
+        assert!(t.db.restore_entry(2));
+        assert_eq!(t.db.count(), 2);
+        assert!(t.db.list_trash(10).is_empty());
+    }
+
+    #[test]
+    fn purge_trash_only_drops_expired_entries() {
+        let mut t = TempDb::new("purge-trash");
+        t.text("old");
+        t.text("new");
+        t.db.trash_entry(1);
+        t.db.trash_entry(2);
+        t.set_deleted_at(1, 40);
+        t.set_deleted_at(2, 3);
+        assert!(t.db.purge_trash(30));
+        assert_eq!(t.ids(), vec![2]);
+        assert!(t.db.purge_entry(2));
+        assert!(t.ids().is_empty());
+    }
+
+    #[test]
+    fn cleanup_history_leaves_trashed_entries_alone() {
+        let mut t = TempDb::new("trash-keep");
+        t.text("live");
+        t.text("trashed");
+        t.db.trash_entry(2);
+        assert!(t.db.wipe());
+        assert_eq!(t.ids(), vec![2]);
+        assert!(t.db.empty_trash());
+        assert!(t.ids().is_empty());
     }
 }
