@@ -12,6 +12,8 @@ use crate::i18n::{self, Lang};
 
 const ROW_HEIGHT: f32 = 36.0;
 const ROW_SPACING: f32 = 2.0;
+const ACTION_ICON_SIZE: u16 = 20;
+const ACTION_PANEL_HEIGHT: f32 = 64.0;
 const TAB_HEIGHT: u16 = 30;
 const CHROME_HEIGHT: f32 = 240.0;
 const MAX_THUMBNAILS: usize = 40;
@@ -29,6 +31,7 @@ struct Entry {
     id: i64,
     preview: String,
     favorite: bool,
+    pinned: bool,
     has_text: bool,
     has_image: bool,
     files: Vec<String>,
@@ -55,6 +58,7 @@ pub struct AppModel {
     query: String,
     entries: Vec<Entry>,
     selected: Option<usize>,
+    expanded: Option<i64>,
     filter: Filter,
     tabs: SingleSelectModel,
     mode: Mode,
@@ -76,7 +80,10 @@ pub enum Message {
     Submit,
     Paste(i64),
     Hover(usize),
+    ToggleExpand(i64),
     ToggleFavorite(i64),
+    TogglePin(i64),
+    DeleteEntry(i64),
     TabActivated(Entity),
     OpenCleanup,
     CancelCleanup,
@@ -135,6 +142,7 @@ fn load_entries(lang: Lang) -> Vec<Entry> {
                 id: e.id,
                 preview,
                 favorite: e.favorite,
+                pinned: e.pinned,
                 has_text: e.has_text,
                 has_image: e.has_image,
                 files: e.files,
@@ -153,6 +161,56 @@ fn build_tabs(lang: Lang) -> SingleSelectModel {
     tabs.insert().text(t.tab_file).data(Filter::File);
     tabs.insert().text(t.tab_favorites).data(Filter::Favorites);
     tabs
+}
+
+fn state_icon<'a>(name: &'static str) -> Element<'a, Message> {
+    let icon: widget::icon::Icon = widget::icon::from_name(name).into();
+    icon.size(16).into()
+}
+
+fn action_style(theme: &cosmic::Theme, hover: bool, disabled: bool) -> cosmic::widget::button::Style {
+    let cosmic = theme.cosmic();
+    let container = cosmic.background(theme.transparent);
+    let color = if disabled {
+        container.component.on_disabled
+    } else {
+        container.component.on
+    };
+    cosmic::widget::button::Style {
+        background: hover.then(|| iced::Background::Color(container.component.hover.into())),
+        border_radius: cosmic.corner_radii.radius_s.into(),
+        icon_color: Some(color.into()),
+        text_color: Some(color.into()),
+        ..cosmic::widget::button::Style::new()
+    }
+}
+
+fn action_cell<'a>(
+    icon: &'static str,
+    label: &'static str,
+    message: Option<Message>,
+) -> Element<'a, Message> {
+    let icon: widget::icon::Icon = widget::icon::from_name(icon).into();
+    let content = widget::column::with_children(vec![
+        icon.size(ACTION_ICON_SIZE).into(),
+        widget::text(label).size(12).into(),
+    ])
+    // 内容必须占满按钮宽度再居中，否则图标和文字会贴在高亮框的左边。
+    .width(iced::Length::Fill)
+    .align_x(iced::Alignment::Center)
+    .spacing(4);
+    // 没有 on_press 的按钮会被主题按禁用态绘制，正好用作占位。
+    widget::button::custom(content)
+        .class(cosmic::theme::Button::Custom {
+            active: Box::new(|_, theme| action_style(theme, false, false)),
+            disabled: Box::new(|theme| action_style(theme, false, true)),
+            hovered: Box::new(|_, theme| action_style(theme, true, false)),
+            pressed: Box::new(|_, theme| action_style(theme, true, false)),
+        })
+        .width(iced::Length::Fill)
+        .padding([6, 2, 6, 2])
+        .on_press_maybe(message)
+        .into()
 }
 
 fn paste_entry(id: i64) {
@@ -219,6 +277,7 @@ impl cosmic::Application for AppModel {
             query: String::new(),
             entries: load_entries(config.lang),
             selected: None,
+            expanded: None,
             filter: Filter::Text,
             tabs: build_tabs(config.lang),
             mode: Mode::List,
@@ -320,10 +379,33 @@ impl cosmic::Application for AppModel {
                 std::process::exit(0);
             }
             Message::Hover(pos) => self.selected = Some(pos),
+            Message::ToggleExpand(id) => {
+                self.expanded = if self.expanded == Some(id) {
+                    None
+                } else {
+                    Some(id)
+                };
+            }
             Message::ToggleFavorite(id) => {
                 if let Ok(db) = crate::db::Db::open_default() {
                     db.toggle_favorite(id);
                 }
+                self.expanded = None;
+                self.entries = load_entries(self.config.lang);
+            }
+            Message::TogglePin(id) => {
+                if let Ok(db) = crate::db::Db::open_default() {
+                    db.toggle_pinned(id);
+                }
+                self.expanded = None;
+                self.entries = load_entries(self.config.lang);
+            }
+            Message::DeleteEntry(id) => {
+                if let Ok(db) = crate::db::Db::open_default() {
+                    db.delete_entry(id);
+                }
+                self.expanded = None;
+                self.selected = None;
                 self.entries = load_entries(self.config.lang);
             }
             Message::TabActivated(entity) => return self.activate_tab(entity),
@@ -483,9 +565,25 @@ impl AppModel {
         )
     }
 
+    fn row_height(&self, entry: &Entry) -> f32 {
+        if self.expanded == Some(entry.id) {
+            ROW_HEIGHT + ROW_SPACING + ACTION_PANEL_HEIGHT
+        } else {
+            ROW_HEIGHT
+        }
+    }
+
     fn ensure_visible(&mut self, index: usize) -> Task<Message> {
-        let top = index as f32 * (ROW_HEIGHT + ROW_SPACING);
-        let bottom = top + ROW_HEIGHT;
+        let mut top = 0.0;
+        let mut bottom = 0.0;
+        for (i, (_, entry)) in self.filtered().enumerate() {
+            let height = self.row_height(entry);
+            if i == index {
+                bottom = top + height;
+                break;
+            }
+            top += height + ROW_SPACING;
+        }
         let view = (self.window_height - CHROME_HEIGHT).max(ROW_HEIGHT);
         let target = if top < self.scroll_top {
             top
@@ -522,6 +620,7 @@ impl AppModel {
     fn entry_row<'a>(&'a self, pos: usize, entry: &'a Entry) -> Element<'a, Message> {
         let t = i18n::text(self.config.lang);
         let selected = self.selected == Some(pos);
+        let expanded = self.expanded == Some(entry.id);
         let missing = entry
             .files
             .iter()
@@ -532,6 +631,12 @@ impl AppModel {
             entry.preview.clone()
         };
         let mut label_items: Vec<Element<'a, Message>> = Vec::new();
+        if entry.pinned {
+            label_items.push(state_icon("pin-symbolic"));
+        }
+        if entry.favorite {
+            label_items.push(state_icon("starred-symbolic"));
+        }
         if let Some(handle) = &entry.thumbnail {
             label_items.push(
                 widget::image(handle.clone())
@@ -548,7 +653,7 @@ impl AppModel {
                 .width(iced::Length::Fill)
                 .into(),
         );
-        // 文本必须被限制在自己的盒子里，否则长文本会画到收藏按钮和滚动条上面。
+        // 文本必须被限制在自己的盒子里，否则长文本会画到展开按钮和滚动条上面。
         let label = widget::container(
             widget::row::with_children(label_items)
                 .align_y(iced::Alignment::Center)
@@ -574,19 +679,23 @@ impl AppModel {
                 .join("\n");
             widget::tooltip(label, widget::text(hint), widget::tooltip::Position::Bottom).into()
         };
+        let chevron = widget::button::icon(widget::icon::from_name(if expanded {
+            "pan-up-symbolic"
+        } else {
+            "pan-down-symbolic"
+        }))
+        .on_press(Message::ToggleExpand(entry.id));
         let content = widget::row::with_children(vec![
             widget::mouse_area(label)
                 .on_press(Message::Paste(entry.id))
                 .on_enter(Message::Hover(pos))
                 .into(),
-            widget::button::text(if entry.favorite { "⭐" } else { "☆" })
-                .on_press(Message::ToggleFavorite(entry.id))
-                .into(),
+            chevron.into(),
         ])
         .align_y(iced::Alignment::Center)
         .spacing(8);
 
-        widget::container(content)
+        let row = widget::container(content)
             .padding([0, 4, 0, 8])
             .height(iced::Length::Fixed(ROW_HEIGHT))
             .align_y(iced::Alignment::Center)
@@ -606,7 +715,53 @@ impl AppModel {
                     },
                     ..Default::default()
                 }
-            })
+            });
+
+        if !expanded {
+            return row.into();
+        }
+
+        let panel = widget::container(
+            widget::row::with_children(vec![
+                action_cell("edit-find-symbolic", t.act_search, None),
+                action_cell(
+                    if entry.favorite {
+                        "starred-symbolic"
+                    } else {
+                        "non-starred-symbolic"
+                    },
+                    t.act_favorite,
+                    Some(Message::ToggleFavorite(entry.id)),
+                ),
+                action_cell("edit-symbolic", t.act_edit, None),
+                action_cell("pin-symbolic", t.act_pin, Some(Message::TogglePin(entry.id))),
+                action_cell(
+                    "edit-delete-symbolic",
+                    t.act_delete,
+                    Some(Message::DeleteEntry(entry.id)),
+                ),
+                action_cell("object-select-symbolic", t.act_multi, None),
+            ])
+            .spacing(4),
+        )
+        .padding([4, 8, 8, 8])
+        .width(iced::Length::Fill)
+        .style(|theme: &cosmic::Theme| {
+            let cosmic = theme.cosmic();
+            let background = cosmic.background(theme.transparent);
+            iced::widget::container::Style {
+                background: Some(iced::Background::Color(background.component.base.into())),
+                text_color: Some(background.component.on.into()),
+                border: iced::Border {
+                    radius: cosmic.corner_radii.radius_s.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        });
+
+        widget::column::with_children(vec![row.into(), panel.into()])
+            .spacing(ROW_SPACING)
             .into()
     }
 

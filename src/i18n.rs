@@ -86,6 +86,12 @@ pub struct Text {
     pub language_desc: &'static str,
     pub file_missing: &'static str,
     pub and_others: &'static str,
+    pub act_search: &'static str,
+    pub act_favorite: &'static str,
+    pub act_edit: &'static str,
+    pub act_pin: &'static str,
+    pub act_delete: &'static str,
+    pub act_multi: &'static str,
 }
 
 const ZH: Text = Text {
@@ -122,6 +128,12 @@ const ZH: Text = Text {
     language_desc: "切换界面语言，立即生效",
     file_missing: "（文件不存在）",
     and_others: "等 {} 个文件",
+    act_search: "搜索",
+    act_favorite: "收藏",
+    act_edit: "编辑",
+    act_pin: "置顶",
+    act_delete: "删除",
+    act_multi: "多选",
 };
 
 const EN: Text = Text {
@@ -158,6 +170,12 @@ const EN: Text = Text {
     language_desc: "Switch the interface language; applies immediately",
     file_missing: " (file no longer exists)",
     and_others: "and {} more",
+    act_search: "Search",
+    act_favorite: "Favorite",
+    act_edit: "Edit",
+    act_pin: "Pin",
+    act_delete: "Delete",
+    act_multi: "Multi-select",
 };
 
 const JA: Text = Text {
@@ -194,6 +212,12 @@ const JA: Text = Text {
     language_desc: "インターフェースの言語を切り替えます（すぐに反映）",
     file_missing: "（ファイルが存在しません）",
     and_others: "他 {} 個",
+    act_search: "検索",
+    act_favorite: "お気に入り",
+    act_edit: "編集",
+    act_pin: "ピン留め",
+    act_delete: "削除",
+    act_multi: "複数選択",
 };
 
 const KO: Text = Text {
@@ -230,6 +254,12 @@ const KO: Text = Text {
     language_desc: "인터페이스 언어를 전환합니다 (즉시 적용)",
     file_missing: " (파일이 존재하지 않습니다)",
     and_others: "외 {}개",
+    act_search: "검색",
+    act_favorite: "즐겨찾기",
+    act_edit: "편집",
+    act_pin: "고정",
+    act_delete: "삭제",
+    act_multi: "다중 선택",
 };
 
 const DE: Text = Text {
@@ -266,6 +296,12 @@ const DE: Text = Text {
     language_desc: "Sprache der Oberfläche wechseln (sofort wirksam)",
     file_missing: " (Datei existiert nicht)",
     and_others: "und {} weitere",
+    act_search: "Suchen",
+    act_favorite: "Favorit",
+    act_edit: "Bearbeiten",
+    act_pin: "Anheften",
+    act_delete: "Löschen",
+    act_multi: "Mehrfachauswahl",
 };
 
 const FR: Text = Text {
@@ -302,6 +338,12 @@ const FR: Text = Text {
     language_desc: "Changer la langue de l'interface (effet immédiat)",
     file_missing: " (fichier introuvable)",
     and_others: "et {} autres",
+    act_search: "Rechercher",
+    act_favorite: "Favori",
+    act_edit: "Modifier",
+    act_pin: "Épingler",
+    act_delete: "Supprimer",
+    act_multi: "Multi-sélection",
 };
 
 const ES: Text = Text {
@@ -338,6 +380,12 @@ const ES: Text = Text {
     language_desc: "Cambiar el idioma de la interfaz (se aplica al instante)",
     file_missing: " (el archivo no existe)",
     and_others: "y {} más",
+    act_search: "Buscar",
+    act_favorite: "Favorito",
+    act_edit: "Editar",
+    act_pin: "Fijar",
+    act_delete: "Eliminar",
+    act_multi: "Selección múltiple",
 };
 
 pub fn text(lang: Lang) -> &'static Text {

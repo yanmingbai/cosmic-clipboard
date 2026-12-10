@@ -18,7 +18,7 @@ fn data_dir() -> PathBuf {
         .join("cosmic-clipboard")
 }
 
-// 收藏条目与文件条目不参与任何自动或手动清理。
+// 收藏条目与文件条目不参与任何自动或手动清理；置顶条目不在此列，仍会被清理。
 const UNPROTECTED: &str = "favorite = 0 AND id NOT IN
     (SELECT entry_id FROM contents WHERE mime IN ('text/uri-list', 'x-special/gnome-copied-files'))";
 
@@ -26,6 +26,7 @@ pub struct EntryMeta {
     pub id: i64,
     pub preview: String,
     pub favorite: bool,
+    pub pinned: bool,
     pub has_text: bool,
     pub has_image: bool,
     pub files: Vec<String>,
@@ -52,7 +53,8 @@ impl Db {
              CREATE TABLE IF NOT EXISTS entries (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  creation INTEGER NOT NULL,
-                 favorite INTEGER NOT NULL DEFAULT 0
+                 favorite INTEGER NOT NULL DEFAULT 0,
+                 pinned INTEGER NOT NULL DEFAULT 0
              );
              CREATE INDEX IF NOT EXISTS idx_entries_creation ON entries(creation DESC);
              CREATE TABLE IF NOT EXISTS contents (
@@ -63,19 +65,21 @@ impl Db {
              );",
         )
         .map_err(|e| e.to_string())?;
-        let has_favorite: bool = conn
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('entries') WHERE name = 'favorite'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|n| n > 0)
-            .unwrap_or(false);
-        if !has_favorite {
-            conn.execute_batch(
-                "ALTER TABLE entries ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;",
-            )
-            .map_err(|e| e.to_string())?;
+        for column in ["favorite", "pinned"] {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('entries') WHERE name = ?1",
+                    params![column],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map(|n| n > 0)
+                .unwrap_or(false);
+            if !exists {
+                conn.execute_batch(&format!(
+                    "ALTER TABLE entries ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;"
+                ))
+                .map_err(|e| e.to_string())?;
+            }
         }
         Ok(Self { conn })
     }
@@ -146,24 +150,31 @@ impl Db {
 
     pub fn list_recent(&self, limit: u32) -> Vec<EntryMeta> {
         let mut stmt = match self.conn.prepare(
-            "SELECT e.id, e.favorite,
+            "SELECT e.id, e.favorite, e.pinned,
                     EXISTS(SELECT 1 FROM contents c WHERE c.entry_id = e.id AND c.mime IN ('text/plain', 'text/html')),
                     EXISTS(SELECT 1 FROM contents c WHERE c.entry_id = e.id AND c.mime LIKE 'image/%'),
                     EXISTS(SELECT 1 FROM contents c WHERE c.entry_id = e.id AND c.mime IN ('text/uri-list', 'x-special/gnome-copied-files'))
-             FROM entries e ORDER BY e.id DESC LIMIT ?1",
+             FROM entries e ORDER BY e.pinned DESC, e.id DESC LIMIT ?1",
         ) {
             Ok(s) => s,
             Err(_) => return Vec::new(),
         };
-        let rows: Vec<(i64, bool, bool, bool, bool)> = stmt
+        let rows: Vec<(i64, bool, bool, bool, bool, bool)> = stmt
             .query_map(params![limit], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
             })
             .ok()
             .map(|rows| rows.filter_map(|r| r.ok()).collect())
             .unwrap_or_default();
         rows.into_iter()
-            .map(|(id, favorite, has_text, has_image, has_uri)| {
+            .map(|(id, favorite, pinned, has_text, has_image, has_uri)| {
                 let files = if has_uri { self.file_paths(id) } else { Vec::new() };
                 let is_file = !files.is_empty();
                 EntryMeta {
@@ -175,6 +186,7 @@ impl Db {
                         self.preview(id)
                     },
                     favorite,
+                    pinned,
                     has_text: has_text && !is_file,
                     has_image,
                     files,
@@ -213,10 +225,18 @@ impl Db {
     }
 
     pub fn toggle_favorite(&self, id: i64) -> bool {
+        self.toggle_flag("favorite", id)
+    }
+
+    pub fn toggle_pinned(&self, id: i64) -> bool {
+        self.toggle_flag("pinned", id)
+    }
+
+    fn toggle_flag(&self, column: &str, id: i64) -> bool {
         if self
             .conn
             .execute(
-                "UPDATE entries SET favorite = 1 - favorite WHERE id = ?1",
+                &format!("UPDATE entries SET {column} = 1 - {column} WHERE id = ?1"),
                 params![id],
             )
             .is_err()
@@ -225,10 +245,17 @@ impl Db {
         }
         self.conn
             .query_row(
-                "SELECT favorite FROM entries WHERE id = ?1",
+                &format!("SELECT {column} FROM entries WHERE id = ?1"),
                 params![id],
                 |r| r.get::<_, bool>(0),
             )
+            .unwrap_or(false)
+    }
+
+    pub fn delete_entry(&self, id: i64) -> bool {
+        self.conn
+            .execute("DELETE FROM entries WHERE id = ?1", params![id])
+            .map(|changed| changed > 0)
             .unwrap_or(false)
     }
 
@@ -661,6 +688,49 @@ mod tests {
         let id = t.ids()[0];
         assert!(t.db.toggle_favorite(id));
         assert!(!t.db.toggle_favorite(id));
+    }
+
+    #[test]
+    fn pinned_entries_sort_first() {
+        let mut t = TempDb::new("pin");
+        t.text("a");
+        t.text("b");
+        t.text("c");
+        assert!(t.db.toggle_pinned(1));
+        let entries = t.db.list_recent(10);
+        let ids: Vec<i64> = entries.iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec![1, 3, 2]);
+        assert!(entries[0].pinned);
+        assert!(!entries[1].pinned);
+    }
+
+    #[test]
+    fn toggle_pinned_flips_state() {
+        let mut t = TempDb::new("pin-toggle");
+        t.text("x");
+        let id = t.ids()[0];
+        assert!(t.db.toggle_pinned(id));
+        assert!(!t.db.toggle_pinned(id));
+    }
+
+    #[test]
+    fn pinned_entries_are_still_cleaned_up() {
+        let mut t = TempDb::new("pin-clean");
+        t.text("pinned");
+        t.db.toggle_pinned(1);
+        assert!(t.db.wipe());
+        assert!(t.ids().is_empty());
+    }
+
+    #[test]
+    fn delete_entry_removes_entry_and_contents() {
+        let mut t = TempDb::new("delete");
+        t.text("x");
+        let id = t.ids()[0];
+        assert!(t.db.delete_entry(id));
+        assert_eq!(t.db.count(), 0);
+        assert!(t.db.contents_all(id).is_empty());
+        assert!(!t.db.delete_entry(id));
     }
 
     #[test]
