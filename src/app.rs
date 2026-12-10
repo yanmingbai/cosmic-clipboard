@@ -1375,6 +1375,17 @@ impl AppModel {
                 .height(iced::Length::Fixed(EDIT_HEIGHT))
                 // 带上右键菜单后 libcosmic 会多包一层状态，命名 id 的状态恢复对不上，布局时会崩。
                 .context_menu(false)
+                // 主题默认是直角加粗框线，这里改成和搜索框一样的圆角细线。
+                .style(|theme: &cosmic::Theme, status| {
+                    let mut style = <cosmic::Theme as iced::widget::text_editor::Catalog>::style(
+                        theme,
+                        &Default::default(),
+                        status,
+                    );
+                    style.border.radius = theme.cosmic().corner_radii.radius_s.into();
+                    style.border.width = 1.0;
+                    style
+                })
                 .on_action(Message::EditAction);
             let buttons = widget::row::with_children(vec![
                 widget::button::standard(t.edit_back)
