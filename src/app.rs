@@ -16,6 +16,8 @@ const ACTION_ICON_SIZE: u16 = 20;
 const ACTION_PANEL_HEIGHT: f32 = 64.0;
 const PANEL_ACTIONS: usize = 6;
 const HEADER_BUTTONS: usize = 4;
+const SEARCH_URL: &str = "https://www.bing.com/search?q=";
+const SEARCH_QUERY_CHARS: usize = 200;
 const TAB_HEIGHT: u16 = 30;
 const CHROME_HEIGHT: f32 = 240.0;
 const MAX_THUMBNAILS: usize = 40;
@@ -101,6 +103,7 @@ pub enum Message {
     Hover(usize),
     HoverEnd,
     ToggleExpand(i64),
+    SearchEntry(i64),
     ToggleFavorite(i64),
     TogglePin(i64),
     DeleteEntry(i64),
@@ -298,6 +301,64 @@ fn prev_steps(count: usize) -> Task<Message> {
             .map(|_| iced::widget::operation::focus_previous())
             .collect::<Vec<_>>(),
     )
+}
+
+// 整理搜索词：折叠空白并截断，避免超长 URL。
+fn search_query(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(SEARCH_QUERY_CHARS)
+        .collect()
+}
+
+// 百分号编码，避免查询内容破坏 URL 或带出额外参数。
+fn encode_query(query: &str) -> String {
+    let mut out = String::with_capacity(query.len());
+    for byte in query.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+// 用默认浏览器搜索该条目的文本内容；没有文本内容时什么都不做。
+fn search_entry(id: i64) -> bool {
+    let Ok(db) = crate::db::Db::open_default() else {
+        return false;
+    };
+    let text = db
+        .contents_all(id)
+        .into_iter()
+        .filter(|(mime, _)| mime == "text/plain" || mime == "text/html")
+        .min_by_key(|(mime, _)| if mime == "text/plain" { 0 } else { 1 })
+        .map(|(mime, bytes)| {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            if mime == "text/html" {
+                text.split('<').next().unwrap_or_default().to_string()
+            } else {
+                text
+            }
+        });
+    let Some(text) = text else {
+        return false;
+    };
+    let query = search_query(&text);
+    if query.is_empty() {
+        return false;
+    }
+    std::process::Command::new("xdg-open")
+        .arg(format!("{SEARCH_URL}{}", encode_query(&query)))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
 }
 
 fn paste_entry(id: i64) {
@@ -505,6 +566,15 @@ impl cosmic::Application for AppModel {
                     self.focus = FocusLevel::Chevron;
                     widget::button::focus(chevron_id(id))
                 };
+            }
+            Message::SearchEntry(id) => {
+                // 只搜索带文本内容的条目；纯图片、纯文件条目点了没反应，面板也不收起。
+                let has_text = self.entries.iter().any(|e| e.id == id && e.has_text);
+                if has_text && search_entry(id) {
+                    self.expanded = None;
+                    self.focus = FocusLevel::Chevron;
+                    return widget::button::focus(chevron_id(id));
+                }
             }
             Message::ToggleFavorite(id) => {
                 if let Ok(db) = crate::db::Db::open_default() {
@@ -1128,8 +1198,8 @@ impl AppModel {
                         "edit-find-symbolic",
                         t.act_search,
                         panel_id(entry.id, 0),
-                        Message::Noop,
-                        true,
+                        Message::SearchEntry(entry.id),
+                        !entry.has_text,
                     ),
                     action_cell(
                         if entry.favorite {
@@ -1384,5 +1454,26 @@ impl AppModel {
         ])
         .spacing(12)
         .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SEARCH_QUERY_CHARS, encode_query, search_query};
+
+    #[test]
+    fn search_query_collapses_whitespace_and_truncates() {
+        assert_eq!(search_query("  a\n b\tc  "), "a b c");
+        assert_eq!(
+            search_query(&"x".repeat(500)).chars().count(),
+            SEARCH_QUERY_CHARS
+        );
+    }
+
+    #[test]
+    fn encode_query_escapes_everything_but_unreserved() {
+        assert_eq!(encode_query("a b&c=d"), "a%20b%26c%3Dd");
+        assert_eq!(encode_query("a-b_c.d~e"), "a-b_c.d~e");
+        assert_eq!(encode_query("剪切板"), "%E5%89%AA%E5%88%87%E6%9D%BF");
     }
 }
