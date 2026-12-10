@@ -64,7 +64,7 @@ cosmic-clipboard 窗口（Super+V）读取展示
 | `scripts/cosmic-clipboard-watch.service` | systemd 用户服务，运行 `--daemon` 监听 |
 | `scripts/clipctl` | 管理命令：`status / start / stop / restart / clear / retain DAYS / private on/off / uninstall` |
 | `scripts/install.sh` | 一键安装脚本：构建、安装、启用服务、绑定 `Super+V` |
-| `desktop/` | 桌面入口（NoDisplay，仅作 Super+V 快捷键的启动目标） |
+| `desktop/` | 桌面入口（显示在应用列表与 Dock，可固定到 Dock） |
 | `data/icons/` | 自带应用图标（SVG），安装到 `~/.local/share/icons/hicolor/scalable/apps/` |
 | `.github/workflows/ci.yml` | GitHub Actions：推送 / PR 时自动构建并跑单元测试 |
 

@@ -6,6 +6,6 @@ Icon=io.github.bym.CosmicClipboard
 Terminal=false
 Type=Application
 Categories=Utility;
-NoDisplay=true
+NoDisplay=false
 StartupNotify=true
 StartupWMClass=io.github.bym.CosmicClipboard

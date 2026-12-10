@@ -40,7 +40,11 @@ fi
 install -Dm755 "$BIN" "$PREFIX/bin/cosmic-clipboard"
 install -Dm755 "$ROOT/scripts/clipctl" "$PREFIX/bin/clipctl"
 install -Dm644 "$ROOT/scripts/$SERVICE" "$HOME/.config/systemd/user/$SERVICE"
-install -Dm644 "$ROOT/desktop/$APP_ID.desktop" "$PREFIX/share/applications/$APP_ID.desktop"
+tmp="$(mktemp)"
+sed "s|^Exec=cosmic-clipboard\$|Exec=$PREFIX/bin/cosmic-clipboard|" \
+    "$ROOT/desktop/$APP_ID.desktop" > "$tmp"
+install -Dm644 "$tmp" "$PREFIX/share/applications/$APP_ID.desktop"
+rm -f "$tmp"
 install -Dm644 "$ROOT/data/icons/$APP_ID.svg" \
     "$PREFIX/share/icons/hicolor/scalable/apps/$APP_ID.svg"
 
