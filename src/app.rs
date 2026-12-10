@@ -1992,7 +1992,7 @@ impl AppModel {
     fn cleanup_view(&self) -> Element<'_, Message> {
         let t = i18n::text(self.config.lang);
         let width = iced::Length::Fill;
-        let column = widget::column::with_children(vec![
+        let actions = widget::column::with_children(vec![
             widget::text::title3(t.cleanup_title).into(),
             widget::text(t.cleanup_note).into(),
             widget::button::destructive(t.wipe_all)
@@ -2011,6 +2011,12 @@ impl AppModel {
                 .width(width)
                 .on_press(Message::OpenTrash)
                 .into(),
+        ])
+        .spacing(12);
+
+        widget::column::with_children(vec![
+            actions.into(),
+            widget::Space::new().height(iced::Length::Fill).into(),
             widget::row::with_children(vec![
                 widget::Space::new().width(iced::Length::Fill).into(),
                 widget::button::standard(t.back)
@@ -2019,12 +2025,8 @@ impl AppModel {
             ])
             .into(),
         ])
-        .spacing(12);
-
-        widget::container(column)
-            .width(iced::Length::Fill)
-            .height(iced::Length::Fill)
-            .into()
+        .height(iced::Length::Fill)
+        .into()
     }
 
     // 回收站：每条可恢复或彻底删除，底部可整箱清空。焦点交给原生 Tab 导航。
