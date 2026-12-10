@@ -56,6 +56,7 @@ case "${1:-status}" in
               "$HOME/.local/bin/clipctl" \
               "$HOME/.local/bin/cosmic-clipboard" \
               "$HOME/.local/share/applications/io.github.bym.CosmicClipboard.desktop" \
+              "$HOME/.local/share/icons/hicolor/scalable/apps/io.github.bym.CosmicClipboard.svg" \
               "$PRIVATE_FLAG"
         rm -rf "$HOME/.local/share/cosmic-clipboard" "$HOME/.config/cosmic-clipboard"
         rmdir "$HOME/.cache/cosmic-clipboard" 2>/dev/null

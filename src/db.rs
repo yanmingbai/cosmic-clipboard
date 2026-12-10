@@ -479,3 +479,205 @@ fn parse_idtimes() -> std::collections::HashMap<u64, i64> {
     }
     map
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDb {
+        db: Db,
+        dir: PathBuf,
+    }
+
+    impl TempDb {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "cosmic-clipboard-test-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let db = Db::open(&dir.join("history.db")).unwrap();
+            Self { db, dir }
+        }
+
+        fn text(&mut self, body: &str) -> bool {
+            self.db
+                .insert_entry(vec![("text/plain".to_string(), body.as_bytes().to_vec())])
+        }
+
+        fn files(&mut self, paths: &[&str]) -> bool {
+            let uri: String = paths.iter().map(|p| format!("file://{p}\n")).collect();
+            self.db.insert_entry(vec![
+                ("text/uri-list".to_string(), uri.clone().into_bytes()),
+                (
+                    "x-special/gnome-copied-files".to_string(),
+                    format!("copy\n{uri}").into_bytes(),
+                ),
+            ])
+        }
+
+        fn ids(&self) -> Vec<i64> {
+            let mut stmt = self
+                .db
+                .conn
+                .prepare("SELECT id FROM entries ORDER BY id")
+                .unwrap();
+            let ids = stmt
+                .query_map([], |r| r.get::<_, i64>(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            ids
+        }
+
+        fn set_creation(&self, id: i64, days_ago: i64) {
+            self.db
+                .conn
+                .execute(
+                    "UPDATE entries SET creation = ?1 WHERE id = ?2",
+                    params![now_ms() - days_ago * 86400_000, id],
+                )
+                .unwrap();
+        }
+    }
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn insert_skips_consecutive_duplicates() {
+        let mut t = TempDb::new("dedup");
+        assert!(t.text("hello"));
+        assert!(!t.text("hello"));
+        assert_eq!(t.db.count(), 1);
+        assert!(t.text("world"));
+        // 只和最新一条比较，所以隔一条再复制相同内容仍会新建条目。
+        assert!(t.text("hello"));
+        assert_eq!(t.db.count(), 3);
+    }
+
+    #[test]
+    fn insert_ignores_empty_content() {
+        let mut t = TempDb::new("empty");
+        assert!(!t.db.insert_entry(Vec::new()));
+        assert_eq!(t.db.count(), 0);
+    }
+
+    #[test]
+    fn wipe_keeps_favorites_and_files() {
+        let mut t = TempDb::new("wipe");
+        t.text("a");
+        t.text("b");
+        t.files(&["/tmp/one.txt"]);
+        t.db.toggle_favorite(2);
+        assert!(t.db.wipe());
+        assert_eq!(t.ids(), vec![2, 3]);
+    }
+
+    #[test]
+    fn retain_drops_old_unprotected_entries() {
+        let mut t = TempDb::new("retain");
+        t.text("old favorite");
+        t.text("old plain");
+        t.files(&["/tmp/keep.txt"]);
+        t.db.toggle_favorite(1);
+        t.set_creation(1, 30);
+        t.set_creation(2, 30);
+        assert!(t.db.retain(7));
+        assert_eq!(t.ids(), vec![1, 3]);
+    }
+
+    #[test]
+    fn retain_keeps_recent_entries() {
+        let mut t = TempDb::new("retain-recent");
+        t.text("recent");
+        t.set_creation(1, 3);
+        assert!(t.db.retain(7));
+        assert_eq!(t.ids(), vec![1]);
+    }
+
+    #[test]
+    fn prune_keeps_newest_and_protected_entries() {
+        let mut t = TempDb::new("prune");
+        for i in 0..6 {
+            t.text(&format!("item {i}"));
+        }
+        t.files(&["/tmp/keep.txt"]);
+        t.db.toggle_favorite(1);
+        assert!(t.db.prune(3));
+        assert_eq!(t.ids(), vec![1, 5, 6, 7]);
+    }
+
+    #[test]
+    fn list_recent_classifies_entries() {
+        let mut t = TempDb::new("list");
+        t.text("plain text");
+        t.db.insert_entry(vec![(
+            "image/png".to_string(),
+            b"\x89PNG\r\n\x1a\n".to_vec(),
+        )]);
+        t.files(&["/tmp/a.txt", "/tmp/b.txt"]);
+        let entries = t.db.list_recent(10);
+        assert_eq!(entries.len(), 3);
+
+        let file = &entries[0];
+        assert_eq!(
+            file.files,
+            vec!["/tmp/a.txt".to_string(), "/tmp/b.txt".to_string()]
+        );
+        assert!(!file.has_text);
+        assert!(file.preview.is_empty());
+
+        let image = &entries[1];
+        assert!(image.has_image);
+        assert!(!image.has_text);
+        assert!(image.preview.starts_with("[PNG"));
+
+        let text = &entries[2];
+        assert!(text.has_text);
+        assert!(text.files.is_empty());
+        assert_eq!(text.preview, "plain text");
+    }
+
+    #[test]
+    fn content_prefers_uri_list_and_contents_all_returns_every_mime() {
+        let mut t = TempDb::new("content");
+        t.files(&["/tmp/a.txt"]);
+        let id = t.ids()[0];
+        let (mime, bytes) = t.db.content(id).unwrap();
+        assert_eq!(mime, "text/uri-list");
+        assert_eq!(String::from_utf8(bytes).unwrap(), "file:///tmp/a.txt\n");
+        assert_eq!(t.db.contents_all(id).len(), 2);
+    }
+
+    #[test]
+    fn toggle_favorite_flips_state() {
+        let mut t = TempDb::new("favorite");
+        t.text("x");
+        let id = t.ids()[0];
+        assert!(t.db.toggle_favorite(id));
+        assert!(!t.db.toggle_favorite(id));
+    }
+
+    #[test]
+    fn preview_collapses_whitespace_and_truncates() {
+        let mut t = TempDb::new("preview");
+        t.text("line one\nline\ttwo");
+        assert_eq!(t.db.list_recent(1)[0].preview, "line one line two");
+        t.text(&"x".repeat(200));
+        assert_eq!(t.db.list_recent(1)[0].preview.chars().count(), 140);
+    }
+
+    #[test]
+    fn parse_file_uris_decodes_percent_escapes() {
+        assert_eq!(
+            parse_file_uris("file:///tmp/a%20b.txt\n# comment\n\nfile://localhost/tmp/c.txt\n"),
+            vec!["/tmp/a b.txt".to_string(), "/tmp/c.txt".to_string()]
+        );
+        assert!(parse_file_uris("https://example.com").is_empty());
+    }
+}

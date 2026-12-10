@@ -63,7 +63,10 @@ cosmic-clipboard 窗口（Super+V）读取展示
 | `src/main.rs` | 入口与子命令分发 |
 | `scripts/cosmic-clipboard-watch.service` | systemd 用户服务，运行 `--daemon` 监听 |
 | `scripts/clipctl` | 管理命令：`status / start / stop / restart / clear / retain DAYS / private on/off / uninstall` |
+| `scripts/install.sh` | 一键安装脚本：构建、安装、启用服务、绑定 `Super+V` |
 | `desktop/` | 桌面入口（NoDisplay，仅作 Super+V 快捷键的启动目标） |
+| `data/icons/` | 自带应用图标（SVG），安装到 `~/.local/share/icons/hicolor/scalable/apps/` |
+| `.github/workflows/ci.yml` | GitHub Actions：推送 / PR 时自动构建并跑单元测试 |
 
 ## 依赖
 
@@ -79,17 +82,31 @@ cargo build --release
 
 产物：`target/release/cosmic-clipboard`
 
+## 测试
+
+```sh
+cargo test
+```
+
+`src/db.rs` 内置单元测试，用临时数据库覆盖入库去重、空内容忽略、清空 / 保留策略 / 条数上限对收藏夹与文件条目的豁免、列表分类、MIME 取用、收藏切换、预览截断与文件 URI 解析，不触碰真实历史数据。
+
 ## 安装
 
 ```sh
-install -Dm755 target/release/cosmic-clipboard ~/.local/bin/cosmic-clipboard
-install -Dm755 scripts/clipctl ~/.local/bin/clipctl
-install -Dm644 scripts/cosmic-clipboard-watch.service ~/.config/systemd/user/cosmic-clipboard-watch.service
-install -Dm644 desktop/io.github.bym.CosmicClipboard.desktop ~/.local/share/applications/
-systemctl --user enable --now cosmic-clipboard-watch.service
+sh scripts/install.sh
 ```
 
-然后在 Pop!_OS 系统设置的快捷键中把 `Super+V` 绑定到 `cosmic-clipboard`。
+脚本会依次：构建 release 版本 → 安装可执行文件、`clipctl`、systemd 服务、桌面入口和应用图标到 `~/.local/` → 启用 `ydotool.service` 与 `cosmic-clipboard-watch.service` → 在 COSMIC 自定义快捷键里写入 `Super+V`（已绑定或已存在同名项时跳过，不改动原文件）。
+
+可选参数：
+
+| 参数 | 作用 |
+| --- | --- |
+| `--no-build` | 跳过构建，直接安装已有的 `target/release/cosmic-clipboard` |
+| `--no-shortcut` | 不修改快捷键配置 |
+| `-h` / `--help` | 显示帮助 |
+
+安装前缀可用环境变量覆盖：`PREFIX=/usr/local sh scripts/install.sh`。
 
 从 cliphist 迁移旧历史：
 
@@ -110,6 +127,7 @@ cosmic-clipboard --import-cliphist
 - **粘贴后没有自动出现 Ctrl+V 的效果**：检查 `ydotool.service` 是否在运行、当前用户是否有 uinput 权限；不影响“内容已复制到剪切板”，仍可手动 Ctrl+V。
 - **服务启动失败，提示不支持 zwlr_data_control_manager_v1**：需要 COSMIC / wlroots 系合成器，原版 GNOME Mutter 不支持该协议。
 - **窗口启动慢或无图标**：确认桌面入口已安装且 `StartupWMClass=io.github.bym.CosmicClipboard` 未被修改。
+- **Dock 里仍显示旧的通用剪切板图标**：COSMIC 面板会缓存桌面入口，重新登录（或重启面板）后才会换成 `data/icons/` 里的自带图标。
 
 ## 卸载
 
@@ -117,4 +135,4 @@ cosmic-clipboard --import-cliphist
 clipctl uninstall
 ```
 
-会停止并删除服务、可执行文件、桌面入口、数据库目录和 `Super+V` 快捷键；根据提示可用 `apt remove` 移除依赖包。
+会停止并删除服务、可执行文件、桌面入口、应用图标、数据库目录和 `Super+V` 快捷键；根据提示可用 `apt remove` 移除依赖包。
