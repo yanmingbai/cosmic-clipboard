@@ -452,6 +452,10 @@ impl Db {
     }
 
     pub fn prune(&mut self, max: i64) -> bool {
+        // 0 是「永久」：LIMIT 0 会把未受保护的条目全删掉，所以直接跳过。
+        if max <= 0 {
+            return true;
+        }
         self.conn
             .execute(
                 &format!(
@@ -749,6 +753,16 @@ mod tests {
         t.db.toggle_favorite(1);
         assert!(t.db.prune(3));
         assert_eq!(t.ids(), vec![1, 5, 6, 7]);
+    }
+
+    #[test]
+    fn prune_zero_means_no_limit() {
+        let mut t = TempDb::new("prune-forever");
+        for i in 0..4 {
+            t.text(&format!("item {i}"));
+        }
+        assert!(t.db.prune(0));
+        assert_eq!(t.ids(), vec![1, 2, 3, 4]);
     }
 
     #[test]

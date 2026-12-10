@@ -1912,38 +1912,61 @@ impl AppModel {
                 .spacing(4),
             );
 
+        let defaults = crate::config::Config::default();
+
+        let max_labels: Vec<String> = crate::config::MAX_ENTRIES_OPTIONS
+            .iter()
+            .map(|max| {
+                if *max == 0 {
+                    t.forever.to_string()
+                } else {
+                    max.to_string()
+                }
+            })
+            .collect();
         let max_entries = widget::settings::item::builder(t.max_entries)
             .description(t.max_entries_desc)
-            .control(
-                widget::row::with_children(crate::config::MAX_ENTRIES_OPTIONS.iter().map(|max| {
-                    choice(
-                        format!("{max}"),
-                        self.config.max_entries == *max,
-                        Message::SetMaxEntries(*max),
+            .control(widget::dropdown(
+                max_labels,
+                crate::config::MAX_ENTRIES_OPTIONS
+                    .iter()
+                    .position(|max| *max == self.config.max_entries),
+                move |index| {
+                    Message::SetMaxEntries(
+                        crate::config::MAX_ENTRIES_OPTIONS
+                            .get(index)
+                            .copied()
+                            .unwrap_or(defaults.max_entries),
                     )
-                }))
-                .spacing(4),
-            );
+                },
+            ));
 
+        let retain_labels: Vec<String> = crate::config::RETAIN_DAYS_OPTIONS
+            .iter()
+            .map(|days| {
+                if *days == 0 {
+                    t.never.to_string()
+                } else {
+                    i18n::fill(t.days, &days.to_string())
+                }
+            })
+            .collect();
         let retain = widget::settings::item::builder(t.auto_clean)
             .description(t.auto_clean_desc)
-            .control(
-                widget::row::with_children(crate::config::RETAIN_DAYS_OPTIONS.iter().map(
-                    |days| {
-                        let label = if *days == 0 {
-                            t.never.to_string()
-                        } else {
-                            i18n::fill(t.days, &days.to_string())
-                        };
-                        choice(
-                            label,
-                            self.config.retain_days == *days,
-                            Message::SetRetainDays(*days),
-                        )
-                    },
-                ))
-                .spacing(4),
-            );
+            .control(widget::dropdown(
+                retain_labels,
+                crate::config::RETAIN_DAYS_OPTIONS
+                    .iter()
+                    .position(|days| *days == self.config.retain_days),
+                move |index| {
+                    Message::SetRetainDays(
+                        crate::config::RETAIN_DAYS_OPTIONS
+                            .get(index)
+                            .copied()
+                            .unwrap_or(defaults.retain_days),
+                    )
+                },
+            ));
 
         let trash = widget::settings::item::builder(t.trash)
             .description(t.trash_desc)
@@ -1963,20 +1986,26 @@ impl AppModel {
                 .spacing(4),
             );
 
+        let trash_days_labels: Vec<String> = crate::config::TRASH_DAYS_OPTIONS
+            .iter()
+            .map(|days| i18n::fill(t.days, &days.to_string()))
+            .collect();
         let trash_days = widget::settings::item::builder(t.trash_days)
             .description(t.trash_days_desc)
-            .control(
-                widget::row::with_children(crate::config::TRASH_DAYS_OPTIONS.iter().map(
-                    |days| {
-                        choice(
-                            i18n::fill(t.days, &days.to_string()),
-                            self.config.trash_days == *days,
-                            Message::SetTrashDays(*days),
-                        )
-                    },
-                ))
-                .spacing(4),
-            );
+            .control(widget::dropdown(
+                trash_days_labels,
+                crate::config::TRASH_DAYS_OPTIONS
+                    .iter()
+                    .position(|days| *days == self.config.trash_days),
+                move |index| {
+                    Message::SetTrashDays(
+                        crate::config::TRASH_DAYS_OPTIONS
+                            .get(index)
+                            .copied()
+                            .unwrap_or(defaults.trash_days),
+                    )
+                },
+            ));
 
         let record_section = widget::settings::section()
             .title(t.section_record)

@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use crate::i18n::Lang;
 
-pub const MAX_ENTRIES_OPTIONS: [i64; 4] = [100, 200, 500, 1000];
+// 0 表示永久：不做条数裁剪。
+pub const MAX_ENTRIES_OPTIONS: [i64; 5] = [0, 100, 200, 500, 1000];
 pub const RETAIN_DAYS_OPTIONS: [u32; 4] = [0, 7, 30, 90];
 pub const TRASH_DAYS_OPTIONS: [u32; 3] = [7, 30, 90];
 
