@@ -92,6 +92,8 @@ pub struct Text {
     pub act_pin: &'static str,
     pub act_delete: &'static str,
     pub act_multi: &'static str,
+    pub edit_back: &'static str,
+    pub edit_save: &'static str,
 }
 
 const ZH: Text = Text {
@@ -134,6 +136,8 @@ const ZH: Text = Text {
     act_pin: "置顶",
     act_delete: "删除",
     act_multi: "多选",
+    edit_back: "返回",
+    edit_save: "保存",
 };
 
 const EN: Text = Text {
@@ -176,6 +180,8 @@ const EN: Text = Text {
     act_pin: "Pin",
     act_delete: "Delete",
     act_multi: "Multi-select",
+    edit_back: "Back",
+    edit_save: "Save",
 };
 
 const JA: Text = Text {
@@ -218,6 +224,8 @@ const JA: Text = Text {
     act_pin: "ピン留め",
     act_delete: "削除",
     act_multi: "複数選択",
+    edit_back: "戻る",
+    edit_save: "保存",
 };
 
 const KO: Text = Text {
@@ -260,6 +268,8 @@ const KO: Text = Text {
     act_pin: "고정",
     act_delete: "삭제",
     act_multi: "다중 선택",
+    edit_back: "뒤로",
+    edit_save: "저장",
 };
 
 const DE: Text = Text {
@@ -302,6 +312,8 @@ const DE: Text = Text {
     act_pin: "Anheften",
     act_delete: "Löschen",
     act_multi: "Mehrfachauswahl",
+    edit_back: "Zurück",
+    edit_save: "Speichern",
 };
 
 const FR: Text = Text {
@@ -344,6 +356,8 @@ const FR: Text = Text {
     act_pin: "Épingler",
     act_delete: "Supprimer",
     act_multi: "Multi-sélection",
+    edit_back: "Retour",
+    edit_save: "Enregistrer",
 };
 
 const ES: Text = Text {
@@ -386,6 +400,8 @@ const ES: Text = Text {
     act_pin: "Fijar",
     act_delete: "Eliminar",
     act_multi: "Selección múltiple",
+    edit_back: "Volver",
+    edit_save: "Guardar",
 };
 
 pub fn text(lang: Lang) -> &'static Text {

@@ -259,6 +259,30 @@ impl Db {
             .unwrap_or(false)
     }
 
+    // 改写条目的文本内容；旧文本连同 text/html 一起删掉，避免留下过期副本。
+    pub fn update_text(&mut self, id: i64, text: &str) -> bool {
+        let Ok(tx) = self.conn.transaction() else {
+            return false;
+        };
+        let ok = tx
+            .execute(
+                "DELETE FROM contents
+                 WHERE entry_id = ?1 AND mime IN ('text/plain', 'text/html')",
+                params![id],
+            )
+            .and_then(|_| {
+                tx.execute(
+                    "INSERT INTO contents (entry_id, mime, content)
+                     VALUES (?1, 'text/plain', ?2)",
+                    params![id, text.as_bytes()],
+                )
+            });
+        if ok.is_err() {
+            return false;
+        }
+        tx.commit().is_ok()
+    }
+
     fn preview(&self, id: i64) -> String {
         let text: Option<(String, Vec<u8>)> = self
             .conn
@@ -740,6 +764,25 @@ mod tests {
         assert_eq!(t.db.list_recent(1)[0].preview, "line one line two");
         t.text(&"x".repeat(200));
         assert_eq!(t.db.list_recent(1)[0].preview.chars().count(), 140);
+    }
+
+    #[test]
+    fn update_text_replaces_plain_and_html() {
+        let mut t = TempDb::new("update-text");
+        t.db.insert_entry(vec![
+            ("text/plain".to_string(), b"old".to_vec()),
+            ("text/html".to_string(), b"<b>old</b>".to_vec()),
+        ]);
+        let id = t.ids()[0];
+        assert!(t.db.update_text(id, "new text"));
+        let mimes: Vec<String> = t
+            .db
+            .contents_all(id)
+            .into_iter()
+            .map(|(mime, _)| mime)
+            .collect();
+        assert_eq!(mimes, vec!["text/plain".to_string()]);
+        assert_eq!(t.db.list_recent(1)[0].preview, "new text");
     }
 
     #[test]

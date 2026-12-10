@@ -14,6 +14,10 @@ const ROW_HEIGHT: f32 = 36.0;
 const ROW_SPACING: f32 = 2.0;
 const ACTION_ICON_SIZE: u16 = 20;
 const ACTION_PANEL_HEIGHT: f32 = 64.0;
+// 编辑框高度：约三个条目高。
+const EDIT_HEIGHT: f32 = ROW_HEIGHT * 3.0;
+// 编辑框下方按钮行的高度（按钮加内边距和间距的估算值）。
+const EDIT_BUTTONS_HEIGHT: f32 = 48.0;
 const PANEL_ACTIONS: usize = 6;
 const HEADER_BUTTONS: usize = 4;
 const SEARCH_URL: &str = "https://www.bing.com/search?q=";
@@ -70,6 +74,8 @@ enum FocusLevel {
     Cleanup,
     // 列表为空：没有条目可聚焦，焦点清空；左右键仍按条目层级换页签。
     Empty,
+    // 编辑框层级，0=编辑框 1=返回 2=保存。
+    Editor(usize),
 }
 
 pub struct AppModel {
@@ -79,6 +85,8 @@ pub struct AppModel {
     selected: Option<usize>,
     hovered: Option<usize>,
     expanded: Option<i64>,
+    editing: Option<i64>,
+    edit_content: widget::text_editor::Content<cosmic::Renderer>,
     focus: FocusLevel,
     filter: Filter,
     tabs: SingleSelectModel,
@@ -104,6 +112,10 @@ pub enum Message {
     HoverEnd,
     ToggleExpand(i64),
     SearchEntry(i64),
+    OpenEdit(i64),
+    EditAction(widget::text_editor::Action),
+    SaveEdit,
+    CancelEdit,
     ToggleFavorite(i64),
     TogglePin(i64),
     DeleteEntry(i64),
@@ -281,6 +293,18 @@ fn cleanup_id() -> widget::Id {
     widget::Id::new("cleanup")
 }
 
+fn editor_id() -> widget::Id {
+    widget::Id::new("editor")
+}
+
+fn editor_back_id() -> widget::Id {
+    widget::Id::new("editor-back")
+}
+
+fn editor_save_id() -> widget::Id {
+    widget::Id::new("editor-save")
+}
+
 // 清掉所有焦点：聚焦一个不存在的 id，会把其它可聚焦控件全部取消聚焦。
 fn blur_all() -> Task<Message> {
     iced::widget::operation::focus(widget::Id::new("no-focus"))
@@ -327,13 +351,10 @@ fn encode_query(query: &str) -> String {
     out
 }
 
-// 用默认浏览器搜索该条目的文本内容；没有文本内容时什么都不做。
-fn search_entry(id: i64) -> bool {
-    let Ok(db) = crate::db::Db::open_default() else {
-        return false;
-    };
-    let text = db
-        .contents_all(id)
+// 条目的文本内容：优先 text/plain，text/html 只取首个标签之前的文字。
+fn entry_text(id: i64) -> Option<String> {
+    let db = crate::db::Db::open_default().ok()?;
+    db.contents_all(id)
         .into_iter()
         .filter(|(mime, _)| mime == "text/plain" || mime == "text/html")
         .min_by_key(|(mime, _)| if mime == "text/plain" { 0 } else { 1 })
@@ -344,8 +365,12 @@ fn search_entry(id: i64) -> bool {
             } else {
                 text
             }
-        });
-    let Some(text) = text else {
+        })
+}
+
+// 用默认浏览器搜索该条目的文本内容；没有文本内容时什么都不做。
+fn search_entry(id: i64) -> bool {
+    let Some(text) = entry_text(id) else {
         return false;
     };
     let query = search_query(&text);
@@ -427,6 +452,8 @@ impl cosmic::Application for AppModel {
             selected: None,
             hovered: None,
             expanded: None,
+            editing: None,
+            edit_content: widget::text_editor::Content::new(),
             focus: FocusLevel::Search,
             filter: Filter::Text,
             tabs: build_tabs(config.lang),
@@ -452,6 +479,7 @@ impl cosmic::Application for AppModel {
                     self.entries = load_entries(self.config.lang);
                     self.selected = None;
                     self.expanded = None;
+                    self.editing = None;
                     self.focus = FocusLevel::Search;
                     self.scroll_top = 0.0;
                     return Task::batch([
@@ -485,7 +513,11 @@ impl cosmic::Application for AppModel {
                             "4" => Some(3),
                             _ => None,
                         };
-                        if let Some(entity) = index.and_then(|i| self.tabs.iter().nth(i)) {
+                        // 编辑中不切页签，避免丢掉正在编辑的内容。
+                        if let Some(entity) = index
+                            .filter(|_| self.editing.is_none())
+                            .and_then(|i| self.tabs.iter().nth(i))
+                        {
                             self.focus = FocusLevel::Search;
                             return Task::batch([
                                 self.activate_tab(entity),
@@ -496,6 +528,10 @@ impl cosmic::Application for AppModel {
                 }
                 match key {
                     iced::keyboard::Key::Named(Named::Escape) => {
+                        if self.editing.is_some() {
+                            // 编辑中按 Esc 等同点「返回」，否则会直接退出丢掉编辑内容。
+                            return self.close_edit();
+                        }
                         if self.mode == Mode::List {
                             std::process::exit(0);
                         } else {
@@ -553,6 +589,7 @@ impl cosmic::Application for AppModel {
                 if let Some(pos) = pos {
                     self.selected = Some(pos);
                 }
+                self.editing = None;
                 self.expanded = if self.expanded == Some(id) {
                     None
                 } else {
@@ -576,6 +613,34 @@ impl cosmic::Application for AppModel {
                     return widget::button::focus(chevron_id(id));
                 }
             }
+            Message::OpenEdit(id) => {
+                // 只编辑带文本内容的条目；纯图片、纯文件条目点了没反应。
+                let has_text = self.entries.iter().any(|e| e.id == id && e.has_text);
+                let Some(text) = has_text.then(|| entry_text(id)).flatten() else {
+                    return Task::none();
+                };
+                self.edit_content = widget::text_editor::Content::with_text(&text);
+                self.editing = Some(id);
+                self.expanded = None;
+                let pos = self.filtered().find(|(_, e)| e.id == id).map(|(p, _)| p);
+                if let Some(pos) = pos {
+                    self.selected = Some(pos);
+                }
+                self.focus = FocusLevel::Editor(0);
+                return iced::widget::operation::focus(editor_id());
+            }
+            Message::EditAction(action) => self.edit_content.perform(action),
+            Message::SaveEdit => {
+                if let Some(id) = self.editing {
+                    let text = self.edit_content.text();
+                    if let Ok(mut db) = crate::db::Db::open_default() {
+                        db.update_text(id, &text);
+                    }
+                    self.entries = load_entries(self.config.lang);
+                }
+                return self.close_edit();
+            }
+            Message::CancelEdit => return self.close_edit(),
             Message::ToggleFavorite(id) => {
                 if let Ok(db) = crate::db::Db::open_default() {
                     db.toggle_favorite(id);
@@ -620,6 +685,7 @@ impl cosmic::Application for AppModel {
             }
             Message::TabActivated(entity) => {
                 // 鼠标点页签等同切换到条目层级，焦点落在该页签第一个条目。
+                self.editing = None;
                 self.focus = FocusLevel::Entry;
                 return Task::batch([self.activate_tab(entity), self.focus_entry()]);
             }
@@ -783,6 +849,40 @@ impl AppModel {
             .is_some_and(|sel| self.filtered().any(|(pos, _)| pos == sel))
     }
 
+    // 收起编辑框回到列表主页面，焦点落回刚编辑的那一行。
+    fn close_edit(&mut self) -> Task<Message> {
+        let Some(id) = self.editing.take() else {
+            return Task::none();
+        };
+        self.edit_content = widget::text_editor::Content::new();
+        let pos = self.filtered().find(|(_, entry)| entry.id == id).map(|(p, _)| p);
+        match pos {
+            Some(pos) => {
+                self.selected = Some(pos);
+                self.focus = FocusLevel::Entry;
+                widget::button::focus(entry_button_id(id))
+            }
+            None => self.focus_entry(),
+        }
+    }
+
+    // 编辑框层级内的 Tab：编辑框 → 返回 → 保存 → 回到编辑框，首尾循环。
+    // 原生导航每按一次只走一步，跨回绕时用相对步数补足。
+    fn edit_tab(&mut self, shift: bool) -> Task<Message> {
+        let current = match self.focus {
+            FocusLevel::Editor(index) => index,
+            _ => 0,
+        };
+        if shift {
+            self.focus = FocusLevel::Editor((current + 2) % 3);
+            // 编辑框后退一步落到下拉按钮，再往前走三步才回到「保存」。
+            return if current == 0 { next_steps(3) } else { Task::none() };
+        }
+        self.focus = FocusLevel::Editor((current + 1) % 3);
+        // 「保存」前进一步落到「清理历史」，再往后退三步才回到编辑框。
+        if current == 2 { prev_steps(3) } else { Task::none() }
+    }
+
     fn focus_entry(&mut self) -> Task<Message> {
         let target = self.selected_entry().map(|(pos, entry)| (pos, entry.id));
         match target {
@@ -807,6 +907,9 @@ impl AppModel {
     fn tab_pressed(&mut self, shift: bool) -> Task<Message> {
         if self.mode != Mode::List {
             return Task::none();
+        }
+        if self.editing.is_some() {
+            return self.edit_tab(shift);
         }
         if shift {
             let has_row = self.row_selected();
@@ -853,6 +956,7 @@ impl AppModel {
                     self.focus = FocusLevel::Cleanup;
                     Task::none()
                 }
+                FocusLevel::Editor(_) => Task::none(),
             };
         }
         match self.focus {
@@ -895,12 +999,14 @@ impl AppModel {
                 self.focus = FocusLevel::Header(0);
                 Task::none()
             }
+            FocusLevel::Editor(_) => Task::none(),
         }
     }
 
     // 左右键只在同一级内移动，不跨级，级内首尾循环；条目层级用左右键换分类页签。
     fn horizontal(&mut self, right: bool) -> Task<Message> {
-        if self.mode != Mode::List {
+        if self.mode != Mode::List || self.editing.is_some() {
+            // 编辑中方向键归编辑框用。
             return Task::none();
         }
         // 条目层级（含列表为空、焦点落在清理历史或被清空时）用左右键换页签，否则空的页签会卡死。
@@ -966,7 +1072,8 @@ impl AppModel {
 
     // 上下键只负责浏览条目。
     fn vertical(&mut self, down: bool) -> Task<Message> {
-        if self.mode != Mode::List {
+        if self.mode != Mode::List || self.editing.is_some() {
+            // 编辑中方向键归编辑框用。
             return Task::none();
         }
         match self.focus {
@@ -1010,7 +1117,9 @@ impl AppModel {
     }
 
     fn row_height(&self, entry: &Entry) -> f32 {
-        if self.expanded == Some(entry.id) {
+        if self.editing == Some(entry.id) {
+            ROW_HEIGHT + ROW_SPACING + EDIT_HEIGHT + EDIT_BUTTONS_HEIGHT
+        } else if self.expanded == Some(entry.id) {
             ROW_HEIGHT + ROW_SPACING + ACTION_PANEL_HEIGHT
         } else {
             ROW_HEIGHT
@@ -1216,8 +1325,8 @@ impl AppModel {
                         "edit-symbolic",
                         t.act_edit,
                         panel_id(entry.id, 2),
-                        Message::Noop,
-                        true,
+                        Message::OpenEdit(entry.id),
+                        !entry.has_text,
                     ),
                     action_cell(
                         "pin-symbolic",
@@ -1259,6 +1368,45 @@ impl AppModel {
                 }
             });
             items.push(panel.into());
+        }
+        if self.editing == Some(entry.id) {
+            let editor = widget::text_editor::text_editor(&self.edit_content)
+                .id(editor_id())
+                .height(iced::Length::Fixed(EDIT_HEIGHT))
+                // 带上右键菜单后 libcosmic 会多包一层状态，命名 id 的状态恢复对不上，布局时会崩。
+                .context_menu(false)
+                .on_action(Message::EditAction);
+            let buttons = widget::row::with_children(vec![
+                widget::button::standard(t.edit_back)
+                    .id(editor_back_id())
+                    .on_press(Message::CancelEdit)
+                    .into(),
+                widget::Space::new().width(iced::Length::Fill).into(),
+                widget::button::suggested(t.edit_save)
+                    .id(editor_save_id())
+                    .on_press(Message::SaveEdit)
+                    .into(),
+            ])
+            .align_y(iced::Alignment::Center);
+            let block = widget::container(
+                widget::column::with_children(vec![editor.into(), buttons.into()]).spacing(4),
+            )
+            .padding([4, 8, 8, 8])
+            .width(iced::Length::Fill)
+            .style(|theme: &cosmic::Theme| {
+                let cosmic = theme.cosmic();
+                let background = cosmic.background(theme.transparent);
+                iced::widget::container::Style {
+                    background: Some(iced::Background::Color(background.component.base.into())),
+                    text_color: Some(background.component.on.into()),
+                    border: iced::Border {
+                        radius: cosmic.corner_radii.radius_s.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            });
+            items.push(block.into());
         }
 
         widget::column::with_children(items)
