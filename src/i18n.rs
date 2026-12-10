@@ -94,6 +94,11 @@ pub struct Text {
     pub act_multi: &'static str,
     pub edit_back: &'static str,
     pub edit_save: &'static str,
+    pub multi_selected: &'static str,
+    pub multi_all: &'static str,
+    pub multi_none: &'static str,
+    pub multi_merge: &'static str,
+    pub multi_cancel: &'static str,
 }
 
 const ZH: Text = Text {
@@ -138,6 +143,11 @@ const ZH: Text = Text {
     act_multi: "多选",
     edit_back: "返回",
     edit_save: "保存",
+    multi_selected: "已选 {} 项",
+    multi_all: "全选",
+    multi_none: "取消全选",
+    multi_merge: "合并",
+    multi_cancel: "取消",
 };
 
 const EN: Text = Text {
@@ -182,6 +192,11 @@ const EN: Text = Text {
     act_multi: "Multi-select",
     edit_back: "Back",
     edit_save: "Save",
+    multi_selected: "{} selected",
+    multi_all: "Select all",
+    multi_none: "Deselect all",
+    multi_merge: "Merge",
+    multi_cancel: "Cancel",
 };
 
 const JA: Text = Text {
@@ -226,6 +241,11 @@ const JA: Text = Text {
     act_multi: "複数選択",
     edit_back: "戻る",
     edit_save: "保存",
+    multi_selected: "{} 件選択中",
+    multi_all: "すべて選択",
+    multi_none: "選択解除",
+    multi_merge: "結合",
+    multi_cancel: "キャンセル",
 };
 
 const KO: Text = Text {
@@ -270,6 +290,11 @@ const KO: Text = Text {
     act_multi: "다중 선택",
     edit_back: "뒤로",
     edit_save: "저장",
+    multi_selected: "{}개 선택됨",
+    multi_all: "전체 선택",
+    multi_none: "선택 해제",
+    multi_merge: "병합",
+    multi_cancel: "취소",
 };
 
 const DE: Text = Text {
@@ -314,6 +339,11 @@ const DE: Text = Text {
     act_multi: "Mehrfachauswahl",
     edit_back: "Zurück",
     edit_save: "Speichern",
+    multi_selected: "{} ausgewählt",
+    multi_all: "Alle auswählen",
+    multi_none: "Auswahl aufheben",
+    multi_merge: "Zusammenführen",
+    multi_cancel: "Abbrechen",
 };
 
 const FR: Text = Text {
@@ -358,6 +388,11 @@ const FR: Text = Text {
     act_multi: "Multi-sélection",
     edit_back: "Retour",
     edit_save: "Enregistrer",
+    multi_selected: "{} sélectionnés",
+    multi_all: "Tout sélectionner",
+    multi_none: "Tout désélectionner",
+    multi_merge: "Fusionner",
+    multi_cancel: "Annuler",
 };
 
 const ES: Text = Text {
@@ -402,6 +437,11 @@ const ES: Text = Text {
     act_multi: "Selección múltiple",
     edit_back: "Volver",
     edit_save: "Guardar",
+    multi_selected: "{} seleccionados",
+    multi_all: "Seleccionar todo",
+    multi_none: "Deseleccionar todo",
+    multi_merge: "Combinar",
+    multi_cancel: "Cancelar",
 };
 
 pub fn text(lang: Lang) -> &'static Text {

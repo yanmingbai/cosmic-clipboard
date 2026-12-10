@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use cosmic::app::{Core, Task};
 use cosmic::iced::{self, Subscription};
 use cosmic::iced::advanced::text::EllipsizeHeightLimit;
@@ -19,6 +21,8 @@ const EDIT_HEIGHT: f32 = ROW_HEIGHT * 3.0;
 // 编辑框下方按钮行的高度（按钮加内边距和间距的估算值）。
 const EDIT_BUTTONS_HEIGHT: f32 = 48.0;
 const PANEL_ACTIONS: usize = 6;
+// 多选操作条：0=全选 1=合并 2=收藏 3=删除 4=取消。
+const MULTI_ACTIONS: usize = 5;
 const HEADER_BUTTONS: usize = 4;
 const SEARCH_URL: &str = "https://www.bing.com/search?q=";
 const SEARCH_QUERY_CHARS: usize = 200;
@@ -76,6 +80,8 @@ enum FocusLevel {
     Empty,
     // 编辑框层级，0=编辑框 1=返回 2=保存。
     Editor(usize),
+    // 多选操作条层级，0=全选 1=合并 2=收藏 3=删除 4=取消。
+    MultiBar(usize),
 }
 
 pub struct AppModel {
@@ -87,6 +93,8 @@ pub struct AppModel {
     expanded: Option<i64>,
     editing: Option<i64>,
     edit_content: widget::text_editor::Content<cosmic::Renderer>,
+    multi: bool,
+    checked: BTreeSet<i64>,
     focus: FocusLevel,
     filter: Filter,
     tabs: SingleSelectModel,
@@ -116,6 +124,13 @@ pub enum Message {
     EditAction(widget::text_editor::Action),
     SaveEdit,
     CancelEdit,
+    ToggleMulti,
+    ToggleCheck(i64),
+    MultiSelectAll,
+    MultiMerge,
+    MultiFavorite,
+    MultiDelete,
+    MultiCancel,
     ToggleFavorite(i64),
     TogglePin(i64),
     DeleteEntry(i64),
@@ -305,6 +320,10 @@ fn editor_save_id() -> widget::Id {
     widget::Id::new("editor-save")
 }
 
+fn multi_id(index: usize) -> widget::Id {
+    widget::Id::from(format!("multi-{index}"))
+}
+
 // 清掉所有焦点：聚焦一个不存在的 id，会把其它可聚焦控件全部取消聚焦。
 fn blur_all() -> Task<Message> {
     iced::widget::operation::focus(widget::Id::new("no-focus"))
@@ -454,6 +473,8 @@ impl cosmic::Application for AppModel {
             expanded: None,
             editing: None,
             edit_content: widget::text_editor::Content::new(),
+            multi: false,
+            checked: BTreeSet::new(),
             focus: FocusLevel::Search,
             filter: Filter::Text,
             tabs: build_tabs(config.lang),
@@ -480,6 +501,8 @@ impl cosmic::Application for AppModel {
                     self.selected = None;
                     self.expanded = None;
                     self.editing = None;
+                    self.multi = false;
+                    self.checked.clear();
                     self.focus = FocusLevel::Search;
                     self.scroll_top = 0.0;
                     return Task::batch([
@@ -532,6 +555,10 @@ impl cosmic::Application for AppModel {
                             // 编辑中按 Esc 等同点「返回」，否则会直接退出丢掉编辑内容。
                             return self.close_edit();
                         }
+                        if self.multi {
+                            // 多选中按 Esc 只退出多选，不退出应用。
+                            return self.exit_multi();
+                        }
                         if self.mode == Mode::List {
                             std::process::exit(0);
                         } else {
@@ -555,6 +582,17 @@ impl cosmic::Application for AppModel {
                     iced::keyboard::Key::Named(Named::ArrowRight) => {
                         return self.horizontal(true);
                     }
+                    // 按钮只认回车，空格留给多选切换勾选；搜索框里不抢空格。
+                    iced::keyboard::Key::Character(c)
+                        if c.as_str() == " "
+                            && self.multi
+                            && self.focus == FocusLevel::Entry =>
+                    {
+                        let target = self.selected_entry().map(|(_, entry)| entry.id);
+                        if let Some(id) = target {
+                            return self.toggle_check(id);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -563,11 +601,16 @@ impl cosmic::Application for AppModel {
                 self.query = q;
                 self.selected = None;
                 self.expanded = None;
+                self.checked.clear();
                 self.focus = FocusLevel::Search;
                 self.scroll_top = 0.0;
                 return self.scroll_to_y(0.0);
             }
             Message::Submit => {
+                if self.multi {
+                    // 多选模式下回车只切换勾选，不粘贴。
+                    return Task::none();
+                }
                 let target = self
                     .selected
                     .and_then(|pos| self.filtered().find(|(p, _)| *p == pos))
@@ -641,6 +684,82 @@ impl cosmic::Application for AppModel {
                 return self.close_edit();
             }
             Message::CancelEdit => return self.close_edit(),
+            Message::ToggleMulti => {
+                if self.multi {
+                    return self.exit_multi();
+                }
+                self.multi = true;
+                self.checked.clear();
+                self.expanded = None;
+                self.editing = None;
+                return self.focus_entry();
+            }
+            Message::ToggleCheck(id) => return self.toggle_check(id),
+            Message::MultiSelectAll => {
+                let ids: Vec<i64> = self.filtered().map(|(_, entry)| entry.id).collect();
+                if ids.iter().all(|id| self.checked.contains(id)) {
+                    self.checked.clear();
+                } else {
+                    self.checked.extend(ids);
+                }
+            }
+            Message::MultiMerge => {
+                // 按列表顺序把选中的文本拼成一条新条目；没有文本的条目跳过。
+                let texts: Vec<String> = self
+                    .filtered()
+                    .map(|(_, entry)| entry.id)
+                    .filter(|id| self.checked.contains(id))
+                    .filter_map(entry_text)
+                    .filter(|text| !text.is_empty())
+                    .collect();
+                if texts.is_empty() {
+                    return Task::none();
+                }
+                let merged = texts.join("\n");
+                if let Ok(mut db) = crate::db::Db::open_default() {
+                    db.insert_entry(vec![("text/plain".to_string(), merged.into_bytes())]);
+                }
+                self.entries = load_entries(self.config.lang);
+                // 列表重排后旧位置已经对不上，焦点回落到第一行。
+                self.selected = None;
+                return self.exit_multi();
+            }
+            Message::MultiFavorite => {
+                // 已经是收藏的条目保持不变，只把没收藏的加进去。
+                let targets: Vec<i64> = self
+                    .entries
+                    .iter()
+                    .filter(|entry| self.checked.contains(&entry.id) && !entry.favorite)
+                    .map(|entry| entry.id)
+                    .collect();
+                if targets.is_empty() {
+                    return Task::none();
+                }
+                if let Ok(db) = crate::db::Db::open_default() {
+                    for id in targets {
+                        db.toggle_favorite(id);
+                    }
+                }
+                self.entries = load_entries(self.config.lang);
+                // 列表重排后旧位置已经对不上，焦点回落到第一行。
+                self.selected = None;
+                return self.exit_multi();
+            }
+            Message::MultiDelete => {
+                if self.checked.is_empty() {
+                    return Task::none();
+                }
+                if let Ok(db) = crate::db::Db::open_default() {
+                    for id in &self.checked {
+                        db.delete_entry(*id);
+                    }
+                }
+                self.entries = load_entries(self.config.lang);
+                // 列表重排后旧位置已经对不上，焦点回落到第一行。
+                self.selected = None;
+                return self.exit_multi();
+            }
+            Message::MultiCancel => return self.exit_multi(),
             Message::ToggleFavorite(id) => {
                 if let Ok(db) = crate::db::Db::open_default() {
                     db.toggle_favorite(id);
@@ -831,6 +950,7 @@ impl AppModel {
         }
         self.selected = None;
         self.expanded = None;
+        self.checked.clear();
         self.scroll_top = 0.0;
         self.scroll_to_y(0.0)
     }
@@ -883,6 +1003,70 @@ impl AppModel {
         if current == 2 { prev_steps(3) } else { Task::none() }
     }
 
+    // 勾选或取消勾选一条，并把选中行跟过去，之后键盘从这一行继续。
+    fn toggle_check(&mut self, id: i64) -> Task<Message> {
+        if !self.checked.remove(&id) {
+            self.checked.insert(id);
+        }
+        let pos = self.filtered().find(|(_, entry)| entry.id == id).map(|(p, _)| p);
+        if let Some(pos) = pos {
+            self.selected = Some(pos);
+        }
+        self.focus_entry()
+    }
+
+    // 退出多选模式：清空勾选，焦点回到当前行。
+    fn exit_multi(&mut self) -> Task<Message> {
+        self.multi = false;
+        self.checked.clear();
+        self.focus_entry()
+    }
+
+    // 多选模式的 Tab：条目 → 操作条 → 标题栏，操作条内部用左右键。
+    // 多选时没有下拉按钮和「清理历史」，焦点链比普通模式短。
+    fn multi_tab(&mut self, shift: bool) -> Task<Message> {
+        if shift {
+            return match self.focus {
+                FocusLevel::Search => {
+                    self.focus = FocusLevel::Header(HEADER_BUTTONS - 1);
+                    prev_steps(1)
+                }
+                // 条目上面还夹着页签栏，多退一步才回到搜索框。
+                FocusLevel::Entry => {
+                    self.focus = FocusLevel::Search;
+                    prev_steps(1)
+                }
+                // 操作条前面就是条目按钮，多退一步。
+                FocusLevel::MultiBar(index) => {
+                    self.focus = FocusLevel::Entry;
+                    prev_steps(index)
+                }
+                FocusLevel::Header(index) => {
+                    self.focus = FocusLevel::MultiBar(MULTI_ACTIONS - 1);
+                    prev_steps(index)
+                }
+                _ => Task::none(),
+            };
+        }
+        match self.focus {
+            FocusLevel::Header(index) => {
+                self.focus = FocusLevel::Search;
+                next_steps(HEADER_BUTTONS - 1 - index)
+            }
+            FocusLevel::Search => self.focus_entry(),
+            FocusLevel::Entry => {
+                self.focus = FocusLevel::MultiBar(0);
+                Task::none()
+            }
+            // 操作条是控件树里最后一级，再往前就回绕到标题栏。
+            FocusLevel::MultiBar(index) => {
+                self.focus = FocusLevel::Header(0);
+                next_steps(MULTI_ACTIONS - 1 - index)
+            }
+            _ => Task::none(),
+        }
+    }
+
     fn focus_entry(&mut self) -> Task<Message> {
         let target = self.selected_entry().map(|(pos, entry)| (pos, entry.id));
         match target {
@@ -910,6 +1094,9 @@ impl AppModel {
         }
         if self.editing.is_some() {
             return self.edit_tab(shift);
+        }
+        if self.multi {
+            return self.multi_tab(shift);
         }
         if shift {
             let has_row = self.row_selected();
@@ -956,7 +1143,7 @@ impl AppModel {
                     self.focus = FocusLevel::Cleanup;
                     Task::none()
                 }
-                FocusLevel::Editor(_) => Task::none(),
+                FocusLevel::Editor(_) | FocusLevel::MultiBar(_) => Task::none(),
             };
         }
         match self.focus {
@@ -999,7 +1186,7 @@ impl AppModel {
                 self.focus = FocusLevel::Header(0);
                 Task::none()
             }
-            FocusLevel::Editor(_) => Task::none(),
+            FocusLevel::Editor(_) | FocusLevel::MultiBar(_) => Task::none(),
         }
     }
 
@@ -1008,6 +1195,21 @@ impl AppModel {
         if self.mode != Mode::List || self.editing.is_some() {
             // 编辑中方向键归编辑框用。
             return Task::none();
+        }
+        if self.multi {
+            // 多选时左右键只在操作条内移动，条目层级不换页签，免得丢掉勾选。
+            return match self.focus {
+                FocusLevel::MultiBar(index) => {
+                    let next = if right {
+                        (index + 1) % MULTI_ACTIONS
+                    } else {
+                        (index + MULTI_ACTIONS - 1) % MULTI_ACTIONS
+                    };
+                    self.focus = FocusLevel::MultiBar(next);
+                    widget::button::focus(multi_id(next))
+                }
+                _ => Task::none(),
+            };
         }
         // 条目层级（含列表为空、焦点落在清理历史或被清空时）用左右键换页签，否则空的页签会卡死。
         let tab_level = match self.focus {
@@ -1186,6 +1388,14 @@ impl AppModel {
             entry.preview.clone()
         };
         let mut label_items: Vec<Element<'a, Message>> = Vec::new();
+        if self.multi {
+            let name = if self.checked.contains(&entry.id) {
+                "selection-checked-symbolic"
+            } else {
+                "selection-unchecked-symbolic"
+            };
+            label_items.push(state_icon(name));
+        }
         if entry.pinned {
             label_items.push(state_icon("pin-symbolic"));
         }
@@ -1234,6 +1444,12 @@ impl AppModel {
                 .join("\n");
             widget::tooltip(label, widget::text(hint), widget::tooltip::Position::Bottom).into()
         };
+        // 多选模式下点整行是切换勾选，不再粘贴。
+        let press = if self.multi {
+            Message::ToggleCheck(entry.id)
+        } else {
+            Message::Paste(entry.id)
+        };
         // 只有选中行提供可聚焦的条目按钮和下拉按钮，Tab 才不会在条目之间逐行下走。
         let label: Element<'a, Message> = if selected {
             widget::button::custom(label)
@@ -1246,11 +1462,11 @@ impl AppModel {
                 })
                 .width(iced::Length::Fill)
                 .padding(0)
-                .on_press(Message::Paste(entry.id))
+                .on_press(press.clone())
                 .into()
         } else {
             widget::mouse_area(label)
-                .on_press(Message::Paste(entry.id))
+                .on_press(press)
                 .on_enter(Message::Hover(pos))
                 .on_exit(Message::HoverEnd)
                 .into()
@@ -1271,9 +1487,14 @@ impl AppModel {
                 .on_press(Message::ToggleExpand(entry.id))
                 .into()
         };
-        let content = widget::row::with_children(vec![label, chevron])
-            .align_y(iced::Alignment::Center)
-            .spacing(8);
+        // 多选模式下不画下拉按钮：整行点击已经是切换勾选。
+        let content = if self.multi {
+            widget::row::with_children(vec![label])
+        } else {
+            widget::row::with_children(vec![label, chevron])
+        }
+        .align_y(iced::Alignment::Center)
+        .spacing(8);
 
         let row = widget::container(content)
             .padding([0, 4, 0, 8])
@@ -1346,8 +1567,8 @@ impl AppModel {
                         "object-select-symbolic",
                         t.act_multi,
                         panel_id(entry.id, 5),
-                        Message::Noop,
-                        true,
+                        Message::ToggleMulti,
+                        false,
                     ),
                 ])
                 .spacing(4),
@@ -1472,16 +1693,50 @@ impl AppModel {
             .height(iced::Length::Fill)
             .width(iced::Length::Fill);
 
-        let footer = widget::row::with_children(vec![
-            widget::text(i18n::fill(t.records, &filtered.len().to_string())).into(),
-            widget::Space::new().width(iced::Length::Fill).into(),
-            widget::button::standard(t.cleanup)
-                .id(cleanup_id())
-                .on_press(Message::OpenCleanup)
-                .into(),
-        ])
-        .align_y(iced::Alignment::Center)
-        .spacing(8);
+        let footer: Element<'_, Message> = if self.multi {
+            // 多选操作条顶替「清理历史」那一行；按钮始终可聚焦，Tab 的步数才固定。
+            let all_checked = !filtered.is_empty()
+                && filtered.iter().all(|(_, entry)| self.checked.contains(&entry.id));
+            widget::row::with_children(vec![
+                widget::text(i18n::fill(t.multi_selected, &self.checked.len().to_string())).into(),
+                widget::Space::new().width(iced::Length::Fill).into(),
+                widget::button::standard(if all_checked { t.multi_none } else { t.multi_all })
+                    .id(multi_id(0))
+                    .on_press(Message::MultiSelectAll)
+                    .into(),
+                widget::button::standard(t.multi_merge)
+                    .id(multi_id(1))
+                    .on_press(Message::MultiMerge)
+                    .into(),
+                widget::button::standard(t.act_favorite)
+                    .id(multi_id(2))
+                    .on_press(Message::MultiFavorite)
+                    .into(),
+                widget::button::destructive(t.act_delete)
+                    .id(multi_id(3))
+                    .on_press(Message::MultiDelete)
+                    .into(),
+                widget::button::text(t.multi_cancel)
+                    .id(multi_id(4))
+                    .on_press(Message::MultiCancel)
+                    .into(),
+            ])
+            .align_y(iced::Alignment::Center)
+            .spacing(8)
+            .into()
+        } else {
+            widget::row::with_children(vec![
+                widget::text(i18n::fill(t.records, &filtered.len().to_string())).into(),
+                widget::Space::new().width(iced::Length::Fill).into(),
+                widget::button::standard(t.cleanup)
+                    .id(cleanup_id())
+                    .on_press(Message::OpenCleanup)
+                    .into(),
+            ])
+            .align_y(iced::Alignment::Center)
+            .spacing(8)
+            .into()
+        };
 
         let header = widget::column::with_children(vec![input.into(), tabs.into()]).spacing(4);
 
