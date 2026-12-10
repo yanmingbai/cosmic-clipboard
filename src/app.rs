@@ -14,6 +14,8 @@ const ROW_HEIGHT: f32 = 36.0;
 const ROW_SPACING: f32 = 2.0;
 const ACTION_ICON_SIZE: u16 = 20;
 const ACTION_PANEL_HEIGHT: f32 = 64.0;
+const PANEL_ACTIONS: usize = 6;
+const HEADER_BUTTONS: usize = 4;
 const TAB_HEIGHT: u16 = 30;
 const CHROME_HEIGHT: f32 = 240.0;
 const MAX_THUMBNAILS: usize = 40;
@@ -53,12 +55,29 @@ enum Filter {
     Favorites,
 }
 
+// 同一水平高度的按钮算同一级：级内用左右键，级与级之间只用 Tab。
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FocusLevel {
+    // 标题栏同一行的按钮，0=设置 1=最小化 2=最大化 3=关闭
+    Header(usize),
+    Search,
+    // 分类页签层级，焦点落在条目上；条目之间只认上下键。
+    Entry,
+    Chevron,
+    Panel(usize),
+    Cleanup,
+    // 列表为空：没有条目可聚焦，焦点清空；左右键仍按条目层级换页签。
+    Empty,
+}
+
 pub struct AppModel {
     core: Core,
     query: String,
     entries: Vec<Entry>,
     selected: Option<usize>,
+    hovered: Option<usize>,
     expanded: Option<i64>,
+    focus: FocusLevel,
     filter: Filter,
     tabs: SingleSelectModel,
     mode: Mode,
@@ -80,6 +99,7 @@ pub enum Message {
     Submit,
     Paste(i64),
     Hover(usize),
+    HoverEnd,
     ToggleExpand(i64),
     ToggleFavorite(i64),
     TogglePin(i64),
@@ -95,6 +115,7 @@ pub enum Message {
     SetMaxEntries(i64),
     SetRetainDays(u32),
     SetLang(Lang),
+    Noop,
 }
 
 fn file_preview(lang: Lang, paths: &[String]) -> String {
@@ -168,10 +189,15 @@ fn state_icon<'a>(name: &'static str) -> Element<'a, Message> {
     icon.size(16).into()
 }
 
-fn action_style(theme: &cosmic::Theme, hover: bool, disabled: bool) -> cosmic::widget::button::Style {
+fn action_style(
+    theme: &cosmic::Theme,
+    focused: bool,
+    hover: bool,
+    placeholder: bool,
+) -> cosmic::widget::button::Style {
     let cosmic = theme.cosmic();
     let container = cosmic.background(theme.transparent);
-    let color = if disabled {
+    let color = if placeholder {
         container.component.on_disabled
     } else {
         container.component.on
@@ -179,8 +205,28 @@ fn action_style(theme: &cosmic::Theme, hover: bool, disabled: bool) -> cosmic::w
     cosmic::widget::button::Style {
         background: hover.then(|| iced::Background::Color(container.component.hover.into())),
         border_radius: cosmic.corner_radii.radius_s.into(),
+        outline_width: if focused { 1.0 } else { 0.0 },
+        outline_color: cosmic.accent.base.into(),
         icon_color: Some(color.into()),
         text_color: Some(color.into()),
+        ..cosmic::widget::button::Style::new()
+    }
+}
+
+fn row_button_style(
+    theme: &cosmic::Theme,
+    focused: bool,
+    hover: bool,
+) -> cosmic::widget::button::Style {
+    let cosmic = theme.cosmic();
+    let container = cosmic.background(theme.transparent);
+    cosmic::widget::button::Style {
+        background: hover.then(|| iced::Background::Color(container.component.hover.into())),
+        border_radius: cosmic.corner_radii.radius_s.into(),
+        outline_width: if focused { 1.0 } else { 0.0 },
+        outline_color: cosmic.accent.base.into(),
+        icon_color: Some(container.component.on.into()),
+        text_color: Some(container.component.on.into()),
         ..cosmic::widget::button::Style::new()
     }
 }
@@ -188,7 +234,9 @@ fn action_style(theme: &cosmic::Theme, hover: bool, disabled: bool) -> cosmic::w
 fn action_cell<'a>(
     icon: &'static str,
     label: &'static str,
-    message: Option<Message>,
+    id: widget::Id,
+    message: Message,
+    placeholder: bool,
 ) -> Element<'a, Message> {
     let icon: widget::icon::Icon = widget::icon::from_name(icon).into();
     let content = widget::column::with_children(vec![
@@ -199,18 +247,57 @@ fn action_cell<'a>(
     .width(iced::Length::Fill)
     .align_x(iced::Alignment::Center)
     .spacing(4);
-    // 没有 on_press 的按钮会被主题按禁用态绘制，正好用作占位。
+    // 占位动作也要能聚焦：面板第一个按钮就是「搜索」，左右键要在六个按钮间移动。
     widget::button::custom(content)
+        .id(id)
         .class(cosmic::theme::Button::Custom {
-            active: Box::new(|_, theme| action_style(theme, false, false)),
-            disabled: Box::new(|theme| action_style(theme, false, true)),
-            hovered: Box::new(|_, theme| action_style(theme, true, false)),
-            pressed: Box::new(|_, theme| action_style(theme, true, false)),
+            active: Box::new(move |focused, theme| action_style(theme, focused, false, placeholder)),
+            disabled: Box::new(move |theme| action_style(theme, false, false, placeholder)),
+            hovered: Box::new(move |focused, theme| action_style(theme, focused, true, placeholder)),
+            pressed: Box::new(move |focused, theme| action_style(theme, focused, true, placeholder)),
         })
         .width(iced::Length::Fill)
         .padding([6, 2, 6, 2])
-        .on_press_maybe(message)
+        .on_press(message)
         .into()
+}
+
+fn chevron_id(entry_id: i64) -> widget::Id {
+    widget::Id::from(format!("chevron-{entry_id}"))
+}
+
+fn entry_button_id(entry_id: i64) -> widget::Id {
+    widget::Id::from(format!("entry-{entry_id}"))
+}
+
+fn panel_id(entry_id: i64, index: usize) -> widget::Id {
+    widget::Id::from(format!("panel-{entry_id}-{index}"))
+}
+
+fn cleanup_id() -> widget::Id {
+    widget::Id::new("cleanup")
+}
+
+// 清掉所有焦点：聚焦一个不存在的 id，会把其它可聚焦控件全部取消聚焦。
+fn blur_all() -> Task<Message> {
+    iced::widget::operation::focus(widget::Id::new("no-focus"))
+}
+
+// 连续走几步焦点链。原生导航每按一次 Tab 只走一步，跨级时用它补足剩下的步数。
+fn next_steps(count: usize) -> Task<Message> {
+    Task::batch(
+        (0..count)
+            .map(|_| iced::widget::operation::focus_next())
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn prev_steps(count: usize) -> Task<Message> {
+    Task::batch(
+        (0..count)
+            .map(|_| iced::widget::operation::focus_previous())
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn paste_entry(id: i64) {
@@ -277,7 +364,9 @@ impl cosmic::Application for AppModel {
             query: String::new(),
             entries: load_entries(config.lang),
             selected: None,
+            hovered: None,
             expanded: None,
+            focus: FocusLevel::Search,
             filter: Filter::Text,
             tabs: build_tabs(config.lang),
             mode: Mode::List,
@@ -301,6 +390,8 @@ impl cosmic::Application for AppModel {
                 if event == iced::window::Event::Focused {
                     self.entries = load_entries(self.config.lang);
                     self.selected = None;
+                    self.expanded = None;
+                    self.focus = FocusLevel::Search;
                     self.scroll_top = 0.0;
                     return Task::batch([
                         widget::text_input::focus(self.input_id.clone()),
@@ -334,7 +425,11 @@ impl cosmic::Application for AppModel {
                             _ => None,
                         };
                         if let Some(entity) = index.and_then(|i| self.tabs.iter().nth(i)) {
-                            return self.activate_tab(entity);
+                            self.focus = FocusLevel::Search;
+                            return Task::batch([
+                                self.activate_tab(entity),
+                                widget::text_input::focus(self.input_id.clone()),
+                            ]);
                         }
                     }
                 }
@@ -344,14 +439,24 @@ impl cosmic::Application for AppModel {
                             std::process::exit(0);
                         } else {
                             self.mode = Mode::List;
+                            self.focus = FocusLevel::Search;
                             return widget::text_input::focus(self.input_id.clone());
                         }
                     }
-                    iced::keyboard::Key::Named(Named::ArrowDown) if self.mode == Mode::List => {
-                        return self.move_selection(true);
+                    iced::keyboard::Key::Named(Named::Tab) => {
+                        return self.tab_pressed(modifiers.shift());
                     }
-                    iced::keyboard::Key::Named(Named::ArrowUp) if self.mode == Mode::List => {
-                        return self.move_selection(false);
+                    iced::keyboard::Key::Named(Named::ArrowDown) => {
+                        return self.vertical(true);
+                    }
+                    iced::keyboard::Key::Named(Named::ArrowUp) => {
+                        return self.vertical(false);
+                    }
+                    iced::keyboard::Key::Named(Named::ArrowLeft) => {
+                        return self.horizontal(false);
+                    }
+                    iced::keyboard::Key::Named(Named::ArrowRight) => {
+                        return self.horizontal(true);
                     }
                     _ => {}
                 }
@@ -360,6 +465,8 @@ impl cosmic::Application for AppModel {
             Message::Query(q) => {
                 self.query = q;
                 self.selected = None;
+                self.expanded = None;
+                self.focus = FocusLevel::Search;
                 self.scroll_top = 0.0;
                 return self.scroll_to_y(0.0);
             }
@@ -378,12 +485,25 @@ impl cosmic::Application for AppModel {
                 paste_entry(id);
                 std::process::exit(0);
             }
-            Message::Hover(pos) => self.selected = Some(pos),
+            Message::Hover(pos) => self.hovered = Some(pos),
+            Message::HoverEnd => self.hovered = None,
             Message::ToggleExpand(id) => {
+                let pos = self.filtered().find(|(_, e)| e.id == id).map(|(p, _)| p);
+                if let Some(pos) = pos {
+                    self.selected = Some(pos);
+                }
                 self.expanded = if self.expanded == Some(id) {
                     None
                 } else {
                     Some(id)
+                };
+                // 打开下拉后自动聚焦面板第一个按钮「搜索」。
+                return if self.expanded.is_some() {
+                    self.focus = FocusLevel::Panel(0);
+                    widget::button::focus(panel_id(id, 0))
+                } else {
+                    self.focus = FocusLevel::Chevron;
+                    widget::button::focus(chevron_id(id))
                 };
             }
             Message::ToggleFavorite(id) => {
@@ -392,6 +512,8 @@ impl cosmic::Application for AppModel {
                 }
                 self.expanded = None;
                 self.entries = load_entries(self.config.lang);
+                self.focus = FocusLevel::Chevron;
+                return widget::button::focus(chevron_id(id));
             }
             Message::TogglePin(id) => {
                 if let Ok(db) = crate::db::Db::open_default() {
@@ -399,24 +521,57 @@ impl cosmic::Application for AppModel {
                 }
                 self.expanded = None;
                 self.entries = load_entries(self.config.lang);
+                self.focus = FocusLevel::Chevron;
+                return widget::button::focus(chevron_id(id));
             }
             Message::DeleteEntry(id) => {
                 if let Ok(db) = crate::db::Db::open_default() {
                     db.delete_entry(id);
                 }
+                let index = self
+                    .filtered()
+                    .position(|(_, entry)| entry.id == id)
+                    .unwrap_or(0);
                 self.expanded = None;
-                self.selected = None;
                 self.entries = load_entries(self.config.lang);
+                // 删除后焦点落到顶上来的那一行；列表空了才回搜索框。
+                let next = self.filtered().nth(index).map(|(pos, entry)| (pos, entry.id));
+                self.selected = next.map(|(pos, _)| pos);
+                return match next {
+                    Some((_, entry_id)) => {
+                        self.focus = FocusLevel::Entry;
+                        widget::button::focus(entry_button_id(entry_id))
+                    }
+                    None => {
+                        self.focus = FocusLevel::Search;
+                        widget::text_input::focus(self.input_id.clone())
+                    }
+                };
             }
-            Message::TabActivated(entity) => return self.activate_tab(entity),
-            Message::OpenCleanup => self.mode = Mode::Cleanup,
-            Message::CancelCleanup => self.mode = Mode::List,
+            Message::TabActivated(entity) => {
+                // 鼠标点页签等同切换到条目层级，焦点落在该页签第一个条目。
+                self.focus = FocusLevel::Entry;
+                return Task::batch([self.activate_tab(entity), self.focus_entry()]);
+            }
+            Message::OpenCleanup => {
+                self.mode = Mode::Cleanup;
+                self.focus = FocusLevel::Cleanup;
+            }
+            Message::CancelCleanup => {
+                self.mode = Mode::List;
+                self.focus = FocusLevel::Search;
+                return widget::text_input::focus(self.input_id.clone());
+            }
             Message::WipeAll => {
                 if let Ok(mut db) = crate::db::Db::open_default() {
                     db.wipe();
                 }
                 self.entries = load_entries(self.config.lang);
                 self.mode = Mode::List;
+                self.selected = None;
+                self.expanded = None;
+                self.focus = FocusLevel::Search;
+                return widget::text_input::focus(self.input_id.clone());
             }
             Message::Retain(days) => {
                 if let Ok(mut db) = crate::db::Db::open_default() {
@@ -424,10 +579,18 @@ impl cosmic::Application for AppModel {
                 }
                 self.entries = load_entries(self.config.lang);
                 self.mode = Mode::List;
+                self.selected = None;
+                self.expanded = None;
+                self.focus = FocusLevel::Search;
+                return widget::text_input::focus(self.input_id.clone());
             }
-            Message::OpenSettings => self.mode = Mode::Settings,
+            Message::OpenSettings => {
+                self.mode = Mode::Settings;
+                self.focus = FocusLevel::Header(0);
+            }
             Message::CloseSettings => {
                 self.mode = Mode::List;
+                self.focus = FocusLevel::Search;
                 return widget::text_input::focus(self.input_id.clone());
             }
             Message::SetPrivate(on) => {
@@ -473,6 +636,7 @@ impl cosmic::Application for AppModel {
                     self.entries = load_entries(lang);
                 }
             }
+            Message::Noop => {}
         }
         Task::none()
     }
@@ -530,11 +694,221 @@ impl AppModel {
             self.filter = *filter;
         }
         self.selected = None;
+        self.expanded = None;
         self.scroll_top = 0.0;
-        Task::batch([
-            self.scroll_to_y(0.0),
-            widget::text_input::focus(self.input_id.clone()),
-        ])
+        self.scroll_to_y(0.0)
+    }
+
+    // 当前选中行；选中行为空或已被过滤掉时回落到第一行。
+    fn selected_entry(&self) -> Option<(usize, &Entry)> {
+        let filtered: Vec<(usize, &Entry)> = self.filtered().collect();
+        self.selected
+            .and_then(|sel| filtered.iter().find(|(pos, _)| *pos == sel).copied())
+            .or_else(|| filtered.first().copied())
+    }
+
+    // 选中行是否真的渲染成了可聚焦按钮（只有选中行才进焦点链）。
+    fn row_selected(&self) -> bool {
+        self.selected
+            .is_some_and(|sel| self.filtered().any(|(pos, _)| pos == sel))
+    }
+
+    fn focus_entry(&mut self) -> Task<Message> {
+        let target = self.selected_entry().map(|(pos, entry)| (pos, entry.id));
+        match target {
+            Some((pos, entry_id)) => {
+                self.selected = Some(pos);
+                self.focus = FocusLevel::Entry;
+                widget::button::focus(entry_button_id(entry_id))
+            }
+            None => {
+                // 列表为空时没有条目可聚焦，清掉焦点，避免误点亮「清理历史」。
+                self.focus = FocusLevel::Empty;
+                blur_all()
+            }
+        }
+    }
+
+    // Tab 只负责跨级：标题栏 → 搜索框 → 条目（落在该页签第一个条目）→ 该条目的下拉按钮
+    // →（展开时）面板第一个按钮 → 清理历史 → 标题栏。同级之间只用左右键。
+    //
+    // 控件树里同级按钮紧挨着，而 libcosmic 的原生导航每按一次只走一个焦点控件，
+    // 所以跨级时要补足步数（原生那一步也算在内）。
+    fn tab_pressed(&mut self, shift: bool) -> Task<Message> {
+        if self.mode != Mode::List {
+            return Task::none();
+        }
+        if shift {
+            let has_row = self.row_selected();
+            return match self.focus {
+                // 搜索框自己捕获了 Tab，原生导航不会触发。
+                FocusLevel::Search => {
+                    self.focus = FocusLevel::Header(HEADER_BUTTONS - 1);
+                    prev_steps(1)
+                }
+                // 条目上面还夹着页签栏，多退一步才回到搜索框。
+                FocusLevel::Entry => {
+                    self.focus = FocusLevel::Search;
+                    prev_steps(1)
+                }
+                FocusLevel::Chevron => {
+                    self.focus = FocusLevel::Entry;
+                    Task::none()
+                }
+                // 面板六个按钮同级，Tab 直接退回下拉按钮。
+                FocusLevel::Panel(index) => {
+                    self.focus = FocusLevel::Chevron;
+                    prev_steps(index)
+                }
+                FocusLevel::Cleanup => {
+                    if self.expanded.is_some() {
+                        self.focus = FocusLevel::Panel(PANEL_ACTIONS - 1);
+                        Task::none()
+                    } else if has_row {
+                        self.focus = FocusLevel::Chevron;
+                        Task::none()
+                    } else {
+                        // 没有选中行时条目和下拉按钮都不在焦点链里，退两级回到搜索框。
+                        self.focus = FocusLevel::Search;
+                        prev_steps(1)
+                    }
+                }
+                // 标题栏四个按钮同级，Tab 一次退到清理历史（回绕）。
+                FocusLevel::Header(index) => {
+                    self.focus = FocusLevel::Cleanup;
+                    prev_steps(index)
+                }
+                // 焦点为空时原生导航会落到焦点链的最后一个控件。
+                FocusLevel::Empty => {
+                    self.focus = FocusLevel::Cleanup;
+                    Task::none()
+                }
+            };
+        }
+        match self.focus {
+            FocusLevel::Header(index) => {
+                self.focus = FocusLevel::Search;
+                next_steps(HEADER_BUTTONS - 1 - index)
+            }
+            // 搜索框捕获了 Tab：直接落到该页签第一个条目；列表为空时落到下一级「清理历史」。
+            FocusLevel::Search => {
+                if self.selected_entry().is_some() {
+                    self.focus_entry()
+                } else {
+                    self.focus = FocusLevel::Cleanup;
+                    widget::button::focus(cleanup_id())
+                }
+            }
+            FocusLevel::Entry => {
+                self.focus = FocusLevel::Chevron;
+                Task::none()
+            }
+            FocusLevel::Chevron => {
+                self.focus = if self.expanded.is_some() {
+                    FocusLevel::Panel(0)
+                } else {
+                    FocusLevel::Cleanup
+                };
+                Task::none()
+            }
+            // 面板六个按钮同级，Tab 直接跨到清理历史。
+            FocusLevel::Panel(index) => {
+                self.focus = FocusLevel::Cleanup;
+                next_steps(PANEL_ACTIONS - 1 - index)
+            }
+            FocusLevel::Cleanup => {
+                self.focus = FocusLevel::Header(0);
+                Task::none()
+            }
+            // 焦点为空时原生导航会落到焦点链的第一个控件（标题栏「设置」）。
+            FocusLevel::Empty => {
+                self.focus = FocusLevel::Header(0);
+                Task::none()
+            }
+        }
+    }
+
+    // 左右键只在同一级内移动，不跨级，级内首尾循环；条目层级用左右键换分类页签。
+    fn horizontal(&mut self, right: bool) -> Task<Message> {
+        if self.mode != Mode::List {
+            return Task::none();
+        }
+        // 条目层级（含列表为空、焦点落在清理历史或被清空时）用左右键换页签，否则空的页签会卡死。
+        let tab_level = match self.focus {
+            FocusLevel::Entry | FocusLevel::Empty => true,
+            FocusLevel::Cleanup => self.selected_entry().is_none(),
+            _ => false,
+        };
+        if tab_level {
+            let current: usize = match self.filter {
+                Filter::Text => 0,
+                Filter::Image => 1,
+                Filter::File => 2,
+                Filter::Favorites => 3,
+            };
+            let count = self.tabs.iter().count();
+            let next = if right {
+                (current + 1) % count
+            } else {
+                (current + count - 1) % count
+            };
+            if next == current {
+                return Task::none();
+            }
+            let entity = self.tabs.iter().nth(next);
+            return match entity {
+                // 换页签后焦点落在新页签的第一个条目。
+                Some(entity) => Task::batch([self.activate_tab(entity), self.focus_entry()]),
+                None => Task::none(),
+            };
+        }
+        match self.focus {
+            FocusLevel::Header(index) => {
+                let next = if right {
+                    (index + 1) % HEADER_BUTTONS
+                } else {
+                    (index + HEADER_BUTTONS - 1) % HEADER_BUTTONS
+                };
+                self.focus = FocusLevel::Header(next);
+                // 标题栏按钮没有 id，只能靠相对步数在焦点链里移动；回绕时反向走。
+                if next > index {
+                    next_steps(next - index)
+                } else {
+                    prev_steps(index - next)
+                }
+            }
+            FocusLevel::Panel(index) => {
+                let Some(entry_id) = self.expanded else {
+                    return Task::none();
+                };
+                let next = if right {
+                    (index + 1) % PANEL_ACTIONS
+                } else {
+                    (index + PANEL_ACTIONS - 1) % PANEL_ACTIONS
+                };
+                self.focus = FocusLevel::Panel(next);
+                widget::button::focus(panel_id(entry_id, next))
+            }
+            // 搜索框的左右键要留给光标。
+            _ => Task::none(),
+        }
+    }
+
+    // 上下键只负责浏览条目。
+    fn vertical(&mut self, down: bool) -> Task<Message> {
+        if self.mode != Mode::List {
+            return Task::none();
+        }
+        match self.focus {
+            FocusLevel::Entry | FocusLevel::Chevron => {
+                self.expanded = None;
+                let task = self.move_selection(down);
+                Task::batch([task, self.focus_entry()])
+            }
+            // 搜索框里保持原有行为：只移动高亮，焦点留在输入框。
+            FocusLevel::Search => self.move_selection(down),
+            _ => Task::none(),
+        }
     }
 
     fn filtered(&self) -> impl Iterator<Item = (usize, &Entry)> {
@@ -608,8 +982,9 @@ impl AppModel {
             .selected
             .and_then(|sel| positions.iter().position(|&p| p == sel));
         let index = match (current, down) {
-            (Some(i), true) => (i + 1).min(positions.len() - 1),
-            (Some(i), false) => i.saturating_sub(1),
+            // 条目之间首尾循环。
+            (Some(i), true) => (i + 1) % positions.len(),
+            (Some(i), false) => (i + positions.len() - 1) % positions.len(),
             (None, true) => 0,
             (None, false) => positions.len() - 1,
         };
@@ -620,6 +995,7 @@ impl AppModel {
     fn entry_row<'a>(&'a self, pos: usize, entry: &'a Entry) -> Element<'a, Message> {
         let t = i18n::text(self.config.lang);
         let selected = self.selected == Some(pos);
+        let hovered = self.hovered == Some(pos);
         let expanded = self.expanded == Some(entry.id);
         let missing = entry
             .files
@@ -679,21 +1055,46 @@ impl AppModel {
                 .join("\n");
             widget::tooltip(label, widget::text(hint), widget::tooltip::Position::Bottom).into()
         };
-        let chevron = widget::button::icon(widget::icon::from_name(if expanded {
-            "pan-up-symbolic"
+        // 只有选中行提供可聚焦的条目按钮和下拉按钮，Tab 才不会在条目之间逐行下走。
+        let label: Element<'a, Message> = if selected {
+            widget::button::custom(label)
+                .id(entry_button_id(entry.id))
+                .class(cosmic::theme::Button::Custom {
+                    active: Box::new(|focused, theme| row_button_style(theme, focused, false)),
+                    disabled: Box::new(|theme| row_button_style(theme, false, false)),
+                    hovered: Box::new(|focused, theme| row_button_style(theme, focused, true)),
+                    pressed: Box::new(|focused, theme| row_button_style(theme, focused, true)),
+                })
+                .width(iced::Length::Fill)
+                .padding(0)
+                .on_press(Message::Paste(entry.id))
+                .into()
         } else {
-            "pan-down-symbolic"
-        }))
-        .on_press(Message::ToggleExpand(entry.id));
-        let content = widget::row::with_children(vec![
             widget::mouse_area(label)
                 .on_press(Message::Paste(entry.id))
                 .on_enter(Message::Hover(pos))
-                .into(),
-            chevron.into(),
-        ])
-        .align_y(iced::Alignment::Center)
-        .spacing(8);
+                .on_exit(Message::HoverEnd)
+                .into()
+        };
+        let chevron_name = if expanded {
+            "pan-up-symbolic"
+        } else {
+            "pan-down-symbolic"
+        };
+        let chevron: Element<'a, Message> = if selected {
+            widget::button::icon(widget::icon::from_name(chevron_name))
+                .id(chevron_id(entry.id))
+                .on_press(Message::ToggleExpand(entry.id))
+                .into()
+        } else {
+            let icon: widget::icon::Icon = widget::icon::from_name(chevron_name).into();
+            widget::mouse_area(icon)
+                .on_press(Message::ToggleExpand(entry.id))
+                .into()
+        };
+        let content = widget::row::with_children(vec![label, chevron])
+            .align_y(iced::Alignment::Center)
+            .spacing(8);
 
         let row = widget::container(content)
             .padding([0, 4, 0, 8])
@@ -704,7 +1105,7 @@ impl AppModel {
             .style(move |theme: &cosmic::Theme| {
                 let cosmic = theme.cosmic();
                 iced::widget::container::Style {
-                    background: selected.then(|| {
+                    background: (selected || hovered).then(|| {
                         iced::Background::Color(
                             cosmic.background(theme.transparent).component.hover.into(),
                         )
@@ -717,51 +1118,82 @@ impl AppModel {
                 }
             });
 
-        if !expanded {
-            return row.into();
+        // 展开与否都必须返回同一种控件，否则展开时整行子树重建，箭头按钮的焦点会丢，
+        // 之后按 Tab 就跳回标题栏而不是进面板。
+        let mut items = vec![row.into()];
+        if expanded {
+            let panel = widget::container(
+                widget::row::with_children(vec![
+                    action_cell(
+                        "edit-find-symbolic",
+                        t.act_search,
+                        panel_id(entry.id, 0),
+                        Message::Noop,
+                        true,
+                    ),
+                    action_cell(
+                        if entry.favorite {
+                            "starred-symbolic"
+                        } else {
+                            "non-starred-symbolic"
+                        },
+                        t.act_favorite,
+                        panel_id(entry.id, 1),
+                        Message::ToggleFavorite(entry.id),
+                        false,
+                    ),
+                    action_cell(
+                        "edit-symbolic",
+                        t.act_edit,
+                        panel_id(entry.id, 2),
+                        Message::Noop,
+                        true,
+                    ),
+                    action_cell(
+                        "pin-symbolic",
+                        t.act_pin,
+                        panel_id(entry.id, 3),
+                        Message::TogglePin(entry.id),
+                        false,
+                    ),
+                    action_cell(
+                        "edit-delete-symbolic",
+                        t.act_delete,
+                        panel_id(entry.id, 4),
+                        Message::DeleteEntry(entry.id),
+                        false,
+                    ),
+                    action_cell(
+                        "object-select-symbolic",
+                        t.act_multi,
+                        panel_id(entry.id, 5),
+                        Message::Noop,
+                        true,
+                    ),
+                ])
+                .spacing(4),
+            )
+            .padding([4, 8, 8, 8])
+            .width(iced::Length::Fill)
+            .style(|theme: &cosmic::Theme| {
+                let cosmic = theme.cosmic();
+                let background = cosmic.background(theme.transparent);
+                iced::widget::container::Style {
+                    background: Some(iced::Background::Color(background.component.base.into())),
+                    text_color: Some(background.component.on.into()),
+                    border: iced::Border {
+                        radius: cosmic.corner_radii.radius_s.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            });
+            items.push(panel.into());
         }
 
-        let panel = widget::container(
-            widget::row::with_children(vec![
-                action_cell("edit-find-symbolic", t.act_search, None),
-                action_cell(
-                    if entry.favorite {
-                        "starred-symbolic"
-                    } else {
-                        "non-starred-symbolic"
-                    },
-                    t.act_favorite,
-                    Some(Message::ToggleFavorite(entry.id)),
-                ),
-                action_cell("edit-symbolic", t.act_edit, None),
-                action_cell("pin-symbolic", t.act_pin, Some(Message::TogglePin(entry.id))),
-                action_cell(
-                    "edit-delete-symbolic",
-                    t.act_delete,
-                    Some(Message::DeleteEntry(entry.id)),
-                ),
-                action_cell("object-select-symbolic", t.act_multi, None),
-            ])
-            .spacing(4),
-        )
-        .padding([4, 8, 8, 8])
-        .width(iced::Length::Fill)
-        .style(|theme: &cosmic::Theme| {
-            let cosmic = theme.cosmic();
-            let background = cosmic.background(theme.transparent);
-            iced::widget::container::Style {
-                background: Some(iced::Background::Color(background.component.base.into())),
-                text_color: Some(background.component.on.into()),
-                border: iced::Border {
-                    radius: cosmic.corner_radii.radius_s.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        });
-
-        widget::column::with_children(vec![row.into(), panel.into()])
+        widget::column::with_children(items)
             .spacing(ROW_SPACING)
+            .width(iced::Length::Fill)
             .into()
     }
 
@@ -770,6 +1202,8 @@ impl AppModel {
         let input = widget::text_input(t.search, &self.query)
             .on_input(Message::Query)
             .on_submit(|_| Message::Submit)
+            // 捕获 Tab，避免 libcosmic 的全局键盘导航按控件树顺序自己走焦点。
+            .on_tab(Message::Noop)
             .id(self.input_id.clone());
 
         let tabs = widget::segmented_button::horizontal(&self.tabs)
@@ -813,6 +1247,7 @@ impl AppModel {
             widget::text(i18n::fill(t.records, &filtered.len().to_string())).into(),
             widget::Space::new().width(iced::Length::Fill).into(),
             widget::button::standard(t.cleanup)
+                .id(cleanup_id())
                 .on_press(Message::OpenCleanup)
                 .into(),
         ])
