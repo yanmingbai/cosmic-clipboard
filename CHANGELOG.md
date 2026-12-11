@@ -2,6 +2,19 @@
 
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)，条目格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.2.1] - 2026-12-11
+
+### 新增
+
+- 桌面入口新增 `Name[en]=Clipboard History`，英文系统下应用列表显示英文名
+- 英文 README（`README.en.md`）
+- README 增加界面截图与演示 GIF（英文界面 + 演示数据）
+
+### 变更
+
+- CI 增加 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings` 门禁
+- 全仓库按 rustfmt 格式化，并消除全部 clippy 告警
+
 ## [0.2.0] - 2026-12-11
 
 首个发布版本。

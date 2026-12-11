@@ -137,7 +137,7 @@ sh scripts/build-deb.sh --no-build  # 复用已有产物
 从 [Releases](https://github.com/yanmingbai/cosmic-clipboard/releases) 下载 `.deb` 后：
 
 ```sh
-sudo apt install ./cosmic-clipboard_0.2.0_amd64.deb
+sudo apt install ./cosmic-clipboard_0.2.1_amd64.deb
 ```
 
 也可以双击下载的 `.deb`，让 COSMIC Store 打开并安装。
@@ -214,7 +214,7 @@ clipctl uninstall
 ## 发布
 
 1. 修改 `Cargo.toml` 的 `version`，并在 `CHANGELOG.md` 写好该版本条目
-2. 提交并推送后打标签推送：`git tag v0.2.0 && git push origin v0.2.0`
+2. 提交并推送后打标签推送：`git tag v0.2.1 && git push origin v0.2.1`
 3. `.github/workflows/release.yml` 自动跑测试、构建 deb、生成 `SHA256SUMS`，并创建 GitHub Release（标题为标签名，说明由 `gh release create --generate-notes` 生成）
 
 标签必须与 `Cargo.toml` 的版本一致（`v` + 版本号），不一致时工作流直接失败。

@@ -1,6 +1,6 @@
 [package]
 name = "cosmic-clipboard"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "COSMIC 桌面的剪切板历史管理器：监听、搜索、收藏、回收站与自动粘贴"
 license = "MIT"
