@@ -1,7 +1,7 @@
 use crate::db::Db;
 use std::collections::HashMap;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
-use wayland_client::globals::{registry_queue_init, GlobalListContents};
+use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_callback::WlCallback, wl_registry::WlRegistry, wl_seat::WlSeat};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols_wlr::data_control::v1::client::{
@@ -27,15 +27,14 @@ pub fn run() -> Result<(), String> {
     // 回收站里的条目只按自己的保留期清理，不受开关影响。
     db.purge_trash(config.trash_days);
     let conn = Connection::connect_to_env().map_err(|e| format!("连接 Wayland 失败: {e}"))?;
-    let (globals, mut queue) =
-        registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
+    let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
     let qh = queue.handle();
     let seat: WlSeat = globals
         .bind(&qh, 1..=9, ())
         .map_err(|e| format!("绑定 wl_seat 失败: {e}"))?;
-    let manager: ZwlrDataControlManagerV1 = globals
-        .bind(&qh, 1..=1, ())
-        .map_err(|_| "合成器不支持 zwlr_data_control_manager_v1（需要 COSMIC/wlroots 系合成器）".to_string())?;
+    let manager: ZwlrDataControlManagerV1 = globals.bind(&qh, 1..=1, ()).map_err(|_| {
+        "合成器不支持 zwlr_data_control_manager_v1（需要 COSMIC/wlroots 系合成器）".to_string()
+    })?;
     let _device = manager.get_data_device(&seat, &qh, ());
     conn.flush().map_err(|e| e.to_string())?;
     let mut state = State {
@@ -196,6 +195,8 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for State {
             }
             zwlr_data_control_device_v1::Event::Selection { id } => {
                 // Offers other than the new selection are inert; release them.
+                // 键是 Wayland 对象 ID，带内部可变性，但作为键不会被改。
+                #[allow(clippy::mutable_key_type)]
                 let mut offers = std::mem::take(&mut state.offers);
                 let selected = id.as_ref().and_then(|offer| offers.remove(offer));
                 for (offer, _) in offers {

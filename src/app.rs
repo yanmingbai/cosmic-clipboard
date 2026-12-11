@@ -1,14 +1,14 @@
 use std::collections::BTreeSet;
 
+use cosmic::ApplicationExt;
 use cosmic::app::{Core, Task};
-use cosmic::iced::{self, Subscription};
 use cosmic::iced::advanced::text::EllipsizeHeightLimit;
-use cosmic::iced::widget::scrollable::{scroll_to, AbsoluteOffset, Direction, Scrollbar};
+use cosmic::iced::widget::scrollable::{AbsoluteOffset, Direction, Scrollbar, scroll_to};
 use cosmic::iced::widget::text::{Ellipsize, Wrapping};
+use cosmic::iced::{self, Subscription};
 use cosmic::prelude::*;
 use cosmic::widget;
 use cosmic::widget::segmented_button::{Entity, SingleSelectModel};
-use cosmic::ApplicationExt;
 
 use crate::i18n::{self, Lang};
 
@@ -302,10 +302,16 @@ fn action_cell<'a>(
     widget::button::custom(content)
         .id(id)
         .class(cosmic::theme::Button::Custom {
-            active: Box::new(move |focused, theme| action_style(theme, focused, false, placeholder)),
+            active: Box::new(move |focused, theme| {
+                action_style(theme, focused, false, placeholder)
+            }),
             disabled: Box::new(move |theme| action_style(theme, false, false, placeholder)),
-            hovered: Box::new(move |focused, theme| action_style(theme, focused, true, placeholder)),
-            pressed: Box::new(move |focused, theme| action_style(theme, focused, true, placeholder)),
+            hovered: Box::new(move |focused, theme| {
+                action_style(theme, focused, true, placeholder)
+            }),
+            pressed: Box::new(move |focused, theme| {
+                action_style(theme, focused, true, placeholder)
+            }),
         })
         .width(iced::Length::Fill)
         .padding([6, 2, 6, 2])
@@ -551,30 +557,28 @@ impl cosmic::Application for AppModel {
                 }
             }
             Message::WindowSize(size) => self.window_height = size.height,
-            Message::Keyboard(iced::keyboard::Event::KeyPressed {
-                key, modifiers, ..
-            }) => {
+            Message::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 use iced::keyboard::key::Named;
-                if modifiers.control() {
-                    if let iced::keyboard::Key::Character(c) = &key {
-                        let index = match c.as_str() {
-                            "1" => Some(0),
-                            "2" => Some(1),
-                            "3" => Some(2),
-                            "4" => Some(3),
-                            _ => None,
-                        };
-                        // 编辑中不切页签，避免丢掉正在编辑的内容。
-                        if let Some(entity) = index
-                            .filter(|_| self.editing.is_none())
-                            .and_then(|i| self.tabs.iter().nth(i))
-                        {
-                            self.focus = FocusLevel::Search;
-                            return Task::batch([
-                                self.activate_tab(entity),
-                                widget::text_input::focus(self.input_id.clone()),
-                            ]);
-                        }
+                if modifiers.control()
+                    && let iced::keyboard::Key::Character(c) = &key
+                {
+                    let index = match c.as_str() {
+                        "1" => Some(0),
+                        "2" => Some(1),
+                        "3" => Some(2),
+                        "4" => Some(3),
+                        _ => None,
+                    };
+                    // 编辑中不切页签，避免丢掉正在编辑的内容。
+                    if let Some(entity) = index
+                        .filter(|_| self.editing.is_none())
+                        .and_then(|i| self.tabs.iter().nth(i))
+                    {
+                        self.focus = FocusLevel::Search;
+                        return Task::batch([
+                            self.activate_tab(entity),
+                            widget::text_input::focus(self.input_id.clone()),
+                        ]);
                     }
                 }
                 // 下拉框展开时键盘归它：上下键换高亮，Esc/Tab 只收起。
@@ -634,9 +638,7 @@ impl cosmic::Application for AppModel {
                     }
                     // 按钮只认回车，空格留给多选切换勾选；搜索框里不抢空格。
                     iced::keyboard::Key::Character(c)
-                        if c.as_str() == " "
-                            && self.multi
-                            && self.focus == FocusLevel::Entry =>
+                        if c.as_str() == " " && self.multi && self.focus == FocusLevel::Entry =>
                     {
                         let target = self.selected_entry().map(|(_, entry)| entry.id);
                         if let Some(id) = target {
@@ -839,7 +841,10 @@ impl cosmic::Application for AppModel {
                 self.expanded = None;
                 self.entries = load_entries(self.config.lang);
                 // 删除后焦点落到顶上来的那一行；列表空了才回搜索框。
-                let next = self.filtered().nth(index).map(|(pos, entry)| (pos, entry.id));
+                let next = self
+                    .filtered()
+                    .nth(index)
+                    .map(|(pos, entry)| (pos, entry.id));
                 self.selected = next.map(|(pos, _)| pos);
                 return match next {
                     Some((_, entry_id)) => {
@@ -936,13 +941,11 @@ impl cosmic::Application for AppModel {
             }
             Message::SetRetainDays(days) => {
                 self.config.retain_days = days;
-                if crate::config::save(&self.config).is_ok() {
-                    if days > 0 {
-                        if let Ok(mut db) = crate::db::Db::open_default() {
-                            db.retain(days);
-                        }
-                        self.entries = load_entries(self.config.lang);
+                if crate::config::save(&self.config).is_ok() && days > 0 {
+                    if let Ok(mut db) = crate::db::Db::open_default() {
+                        db.retain(days);
                     }
+                    self.entries = load_entries(self.config.lang);
                 }
             }
             Message::SetTrash(on) => {
@@ -1004,12 +1007,9 @@ impl cosmic::Application for AppModel {
                             .copied()
                             .unwrap_or(defaults.trash_days),
                     ),
-                    DropdownField::Lang => Message::SetLang(
-                        i18n::LANGS
-                            .get(index)
-                            .copied()
-                            .unwrap_or(defaults.lang),
-                    ),
+                    DropdownField::Lang => {
+                        Message::SetLang(i18n::LANGS.get(index).copied().unwrap_or(defaults.lang))
+                    }
                 };
                 return Task::batch([
                     self.update(message),
@@ -1138,7 +1138,11 @@ impl AppModel {
             .unwrap_or_default();
         let trigger = widget::button::standard(label)
             .id(dropdown_id(field))
-            .trailing_icon(widget::icon::from_name("pan-down-symbolic").size(16).handle())
+            .trailing_icon(
+                widget::icon::from_name("pan-down-symbolic")
+                    .size(16)
+                    .handle(),
+            )
             .on_press(match highlight {
                 Some(index) => Message::DropdownPick(field, index),
                 None => Message::OpenDropdown(field),
@@ -1219,7 +1223,10 @@ impl AppModel {
             return Task::none();
         };
         self.edit_content = widget::text_editor::Content::new();
-        let pos = self.filtered().find(|(_, entry)| entry.id == id).map(|(p, _)| p);
+        let pos = self
+            .filtered()
+            .find(|(_, entry)| entry.id == id)
+            .map(|(p, _)| p);
         match pos {
             Some(pos) => {
                 self.selected = Some(pos);
@@ -1240,11 +1247,19 @@ impl AppModel {
         if shift {
             self.focus = FocusLevel::Editor((current + 2) % 3);
             // 编辑框后退一步落到下拉按钮，再往前走三步才回到「保存」。
-            return if current == 0 { next_steps(3) } else { Task::none() };
+            return if current == 0 {
+                next_steps(3)
+            } else {
+                Task::none()
+            };
         }
         self.focus = FocusLevel::Editor((current + 1) % 3);
         // 「保存」前进一步落到「清理历史」，再往后退三步才回到编辑框。
-        if current == 2 { prev_steps(3) } else { Task::none() }
+        if current == 2 {
+            prev_steps(3)
+        } else {
+            Task::none()
+        }
     }
 
     // 勾选或取消勾选一条，并把选中行跟过去，之后键盘从这一行继续。
@@ -1252,7 +1267,10 @@ impl AppModel {
         if !self.checked.remove(&id) {
             self.checked.insert(id);
         }
-        let pos = self.filtered().find(|(_, entry)| entry.id == id).map(|(p, _)| p);
+        let pos = self
+            .filtered()
+            .find(|(_, entry)| entry.id == id)
+            .map(|(p, _)| p);
         if let Some(pos) = pos {
             self.selected = Some(pos);
         }
@@ -1940,14 +1958,24 @@ impl AppModel {
         let footer: Element<'_, Message> = if self.multi {
             // 多选操作条顶替「清理历史」那一行；按钮始终可聚焦，Tab 的步数才固定。
             let all_checked = !filtered.is_empty()
-                && filtered.iter().all(|(_, entry)| self.checked.contains(&entry.id));
+                && filtered
+                    .iter()
+                    .all(|(_, entry)| self.checked.contains(&entry.id));
             widget::row::with_children(vec![
-                widget::text(i18n::fill(t.multi_selected, &self.checked.len().to_string())).into(),
+                widget::text(i18n::fill(
+                    t.multi_selected,
+                    &self.checked.len().to_string(),
+                ))
+                .into(),
                 widget::Space::new().width(iced::Length::Fill).into(),
-                widget::button::standard(if all_checked { t.multi_none } else { t.multi_all })
-                    .id(multi_id(0))
-                    .on_press(Message::MultiSelectAll)
-                    .into(),
+                widget::button::standard(if all_checked {
+                    t.multi_none
+                } else {
+                    t.multi_all
+                })
+                .id(multi_id(0))
+                .on_press(Message::MultiSelectAll)
+                .into(),
                 widget::button::standard(t.multi_merge)
                     .id(multi_id(1))
                     .on_press(Message::MultiMerge)
@@ -1984,7 +2012,7 @@ impl AppModel {
 
         let header = widget::column::with_children(vec![input.into(), tabs.into()]).spacing(4);
 
-        widget::column::with_children(vec![header.into(), scroll.into(), footer.into()])
+        widget::column::with_children(vec![header.into(), scroll.into(), footer])
             .spacing(12)
             .into()
     }
@@ -2067,9 +2095,7 @@ impl AppModel {
 
         widget::column::with_children(vec![
             widget::text::title3(t.trash).into(),
-            widget::scrollable(list)
-                .height(iced::Length::Fill)
-                .into(),
+            widget::scrollable(list).height(iced::Length::Fill).into(),
             widget::row::with_children(vec![
                 widget::button::destructive(t.trash_empty)
                     .on_press(Message::EmptyTrash)
@@ -2118,11 +2144,7 @@ impl AppModel {
             .description(t.trash_desc)
             .control(
                 widget::row::with_children(vec![
-                    choice(
-                        t.on.to_string(),
-                        self.config.trash,
-                        Message::SetTrash(true),
-                    ),
+                    choice(t.on.to_string(), self.config.trash, Message::SetTrash(true)),
                     choice(
                         t.off.to_string(),
                         !self.config.trash,

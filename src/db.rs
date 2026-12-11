@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -113,7 +113,7 @@ impl Db {
         }
     }
 
-    fn pick<'a>(contents: &'a [(String, Vec<u8>)]) -> Option<&'a (String, Vec<u8>)> {
+    fn pick(contents: &[(String, Vec<u8>)]) -> Option<&(String, Vec<u8>)> {
         contents.iter().min_by_key(|(mime, _)| Self::rank(mime))
     }
 
@@ -135,10 +135,10 @@ impl Db {
         let Some((mime, bytes)) = Self::pick(&contents) else {
             return false;
         };
-        if let Some(newest) = self.newest_content(mime) {
-            if &newest == bytes {
-                return false;
-            }
+        if let Some(newest) = self.newest_content(mime)
+            && &newest == bytes
+        {
+            return false;
         }
         let Ok(tx) = self.conn.transaction() else {
             return false;
@@ -198,7 +198,11 @@ impl Db {
             .unwrap_or_default();
         rows.into_iter()
             .map(|(id, favorite, pinned, has_text, has_image, has_uri)| {
-                let files = if has_uri { self.file_paths(id) } else { Vec::new() };
+                let files = if has_uri {
+                    self.file_paths(id)
+                } else {
+                    Vec::new()
+                };
                 let is_file = !files.is_empty();
                 EntryMeta {
                     id,
@@ -316,7 +320,7 @@ impl Db {
 
     // 清掉回收站里超过保留天数的条目。
     pub fn purge_trash(&self, days: u32) -> bool {
-        let cutoff = now_ms() - days as i64 * 86400_000;
+        let cutoff = now_ms() - days as i64 * 86_400_000;
         self.conn
             .execute(
                 "DELETE FROM entries WHERE deleted_at IS NOT NULL AND deleted_at < ?1",
@@ -441,7 +445,7 @@ impl Db {
     }
 
     pub fn retain(&mut self, days: u32) -> bool {
-        let cutoff = now_ms() - days as i64 * 86400_000;
+        let cutoff = now_ms() - days as i64 * 86_400_000;
         self.conn
             .execute(
                 &format!("DELETE FROM entries WHERE {UNPROTECTED} AND creation < ?1"),
@@ -490,7 +494,10 @@ impl Db {
         let list = String::from_utf8_lossy(&out.stdout);
         let mut items: Vec<u64> = list
             .lines()
-            .filter_map(|l| l.split_once('\t').and_then(|(id, _)| id.trim().parse().ok()))
+            .filter_map(|l| {
+                l.split_once('\t')
+                    .and_then(|(id, _)| id.trim().parse().ok())
+            })
             .filter(|id: &u64| !skip_ids.contains(&id.to_string()))
             .collect();
         items.sort_unstable();
@@ -656,12 +663,10 @@ mod tests {
                 .conn
                 .prepare("SELECT id FROM entries ORDER BY id")
                 .unwrap();
-            let ids = stmt
-                .query_map([], |r| r.get::<_, i64>(0))
+            stmt.query_map([], |r| r.get::<_, i64>(0))
                 .unwrap()
                 .map(|r| r.unwrap())
-                .collect();
-            ids
+                .collect()
         }
 
         fn set_creation(&self, id: i64, days_ago: i64) {
@@ -669,7 +674,7 @@ mod tests {
                 .conn
                 .execute(
                     "UPDATE entries SET creation = ?1 WHERE id = ?2",
-                    params![now_ms() - days_ago * 86400_000, id],
+                    params![now_ms() - days_ago * 86_400_000, id],
                 )
                 .unwrap();
         }
@@ -679,7 +684,7 @@ mod tests {
                 .conn
                 .execute(
                     "UPDATE entries SET deleted_at = ?1 WHERE id = ?2",
-                    params![now_ms() - days_ago * 86400_000, id],
+                    params![now_ms() - days_ago * 86_400_000, id],
                 )
                 .unwrap();
         }
@@ -877,12 +882,11 @@ mod tests {
         ]);
         let id = t.ids()[0];
         assert!(t.db.update_text(id, "new text"));
-        let mimes: Vec<String> = t
-            .db
-            .contents_all(id)
-            .into_iter()
-            .map(|(mime, _)| mime)
-            .collect();
+        let mimes: Vec<String> =
+            t.db.contents_all(id)
+                .into_iter()
+                .map(|(mime, _)| mime)
+                .collect();
         assert_eq!(mimes, vec!["text/plain".to_string()]);
         assert_eq!(t.db.list_recent(1)[0].preview, "new text");
     }

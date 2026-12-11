@@ -1,5 +1,6 @@
 [Desktop Entry]
 Name=剪切板历史
+Name[en]=Clipboard History
 Comment=COSMIC 剪切板历史窗口
 Exec=cosmic-clipboard
 Icon=io.github.bym.CosmicClipboard
