@@ -1,13 +1,31 @@
 #!/bin/sh
 # cosmic-clipboard 剪切板历史管理命令
 
-BIN="$HOME/.local/bin/cosmic-clipboard"
 SERVICE=cosmic-clipboard-watch.service
+APP_ID=io.github.bym.CosmicClipboard
 PRIVATE_FLAG="$HOME/.cache/cosmic-clipboard/private"
+SHORTCUTS="$HOME/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom"
+BIN="$(command -v cosmic-clipboard || echo "$HOME/.local/bin/cosmic-clipboard")"
+
+# deb 安装的单元在 /usr/lib/systemd/user，源码安装在 ~/.config/systemd/user。
+if [ -f "/usr/lib/systemd/user/$SERVICE" ]; then
+    PACKAGED=1
+else
+    PACKAGED=0
+fi
+
+usage() {
+    echo "用法: clipctl {status|enable|disable|start|stop|restart|clear|retain DAYS|private on/off|shortcut|uninstall}"
+}
 
 case "${1:-status}" in
     status)
         echo "== 剪贴板历史 =="
+        if [ "$PACKAGED" = 1 ]; then
+            echo '安装方式: deb'
+        else
+            echo '安装方式: 源码'
+        fi
         printf '监听服务: %s\n' "$(systemctl --user is-active "$SERVICE" 2>/dev/null)"
         printf '注入服务: %s\n' "$(systemctl --user is-active ydotool.service 2>/dev/null)"
         printf '历史条目: %s\n' "$("$BIN" --count 2>/dev/null || echo '?')"
@@ -15,6 +33,31 @@ case "${1:-status}" in
             echo '隐私模式: 开'
         else
             echo '隐私模式: 关'
+        fi
+        ;;
+    enable)
+        systemctl --user unmask "$SERVICE" 2>/dev/null
+        systemctl --user daemon-reload
+        if systemctl --user enable --now ydotool.service 2>/dev/null; then
+            echo "已启用 ydotool.service"
+        else
+            echo "未启用 ydotool.service（未安装 ydotool 时可忽略，自动粘贴会失效）"
+        fi
+        if systemctl --user enable --now "$SERVICE"; then
+            echo "已启用 $SERVICE"
+        else
+            echo "启用 $SERVICE 失败" >&2
+            exit 1
+        fi
+        ;;
+    disable)
+        systemctl --user disable --now "$SERVICE" 2>/dev/null
+        if [ "$PACKAGED" = 1 ]; then
+            # deb 自带 default.target.wants 链接，disable 撤不掉，只能用 mask 盖住。
+            systemctl --user mask --now "$SERVICE" 2>/dev/null
+            echo "已停用 $SERVICE（恢复用 clipctl enable）"
+        else
+            echo "已停用 $SERVICE"
         fi
         ;;
     start)
@@ -49,33 +92,55 @@ case "${1:-status}" in
                 ;;
         esac
         ;;
+    shortcut)
+        if [ ! -f "$SHORTCUTS" ]; then
+            echo "未找到 COSMIC 自定义快捷键文件，请在系统设置里手动把 Super+V 绑定到 cosmic-clipboard"
+        elif grep -q "cosmic-clipboard" "$SHORTCUTS"; then
+            echo "Super+V 快捷键已存在，未改动"
+        elif grep -q '(modifiers: \[Super\], key: "v")' "$SHORTCUTS"; then
+            echo "Super+V 已被其他命令占用，未改动；请在系统设置里手动绑定"
+        else
+            tmp="$(mktemp)"
+            awk -v entry="    (modifiers: [Super], key: \"v\"): Spawn(\"$BIN\")," '
+                /^}[[:space:]]*$/ && !done { print entry; done = 1 }
+                { print }
+            ' "$SHORTCUTS" > "$tmp"
+            cat "$tmp" > "$SHORTCUTS"
+            rm -f "$tmp"
+            echo "已绑定 Super+V"
+        fi
+        ;;
     uninstall)
         systemctl --user disable --now "$SERVICE" 2>/dev/null
         systemctl --user disable ydotool.service 2>/dev/null
-        rm -f "$HOME/.config/systemd/user/$SERVICE" \
-              "$HOME/.local/bin/clipctl" \
-              "$HOME/.local/bin/cosmic-clipboard" \
-              "$HOME/.local/share/applications/io.github.bym.CosmicClipboard.desktop" \
-              "$HOME/.local/share/icons/hicolor/scalable/apps/io.github.bym.CosmicClipboard.svg" \
-              "$PRIVATE_FLAG"
-        rm -rf "$HOME/.local/share/cosmic-clipboard" "$HOME/.config/cosmic-clipboard"
-        rmdir "$HOME/.cache/cosmic-clipboard" 2>/dev/null
-        sys_desktop="/usr/share/applications/io.github.bym.CosmicClipboard.desktop"
-        sys_icon="/usr/share/icons/hicolor/scalable/apps/io.github.bym.CosmicClipboard.svg"
-        if [ -f "$sys_desktop" ] || [ -f "$sys_icon" ]; then
-            sudo rm -f "$sys_desktop" "$sys_icon"
-            sudo gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null
-            echo "系统目录下的桌面入口与图标已移除"
+        if [ "$PACKAGED" = 1 ]; then
+            systemctl --user mask "$SERVICE" 2>/dev/null
+            echo "系统文件由 deb 管理，请用 sudo apt remove cosmic-clipboard 移除"
+        else
+            rm -f "$HOME/.config/systemd/user/$SERVICE" \
+                  "$HOME/.local/bin/clipctl" \
+                  "$HOME/.local/bin/cosmic-clipboard" \
+                  "$HOME/.local/share/applications/$APP_ID.desktop" \
+                  "$HOME/.local/share/icons/hicolor/scalable/apps/$APP_ID.svg"
+            sys_desktop="/usr/share/applications/$APP_ID.desktop"
+            sys_icon="/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
+            if [ -f "$sys_desktop" ] || [ -f "$sys_icon" ]; then
+                sudo rm -f "$sys_desktop" "$sys_icon"
+                sudo gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null
+                echo "系统目录下的桌面入口与图标已移除"
+            fi
         fi
-        shortcuts="$HOME/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom"
-        if [ -f "$shortcuts" ]; then
-            sed -i "/cosmic-clipboard/d" "$shortcuts"
+        rm -rf "$HOME/.local/share/cosmic-clipboard" "$HOME/.config/cosmic-clipboard"
+        rm -f "$PRIVATE_FLAG"
+        rmdir "$HOME/.cache/cosmic-clipboard" 2>/dev/null
+        if [ -f "$SHORTCUTS" ]; then
+            sed -i "/cosmic-clipboard/d" "$SHORTCUTS"
             echo "Super+V 自定义快捷键已移除"
         fi
         systemctl --user daemon-reload
         echo "已卸载服务和数据；依赖包可用 apt remove wl-clipboard ydotool 移除"
         ;;
     *)
-        echo "用法: clipctl {status|start|stop|restart|clear|retain DAYS|private on/off|uninstall}"
+        usage
         ;;
 esac

@@ -12,8 +12,11 @@
 - 图片条目在列表左侧显示缩略图
 - 文件条目：复制文件时同时记录文件名和路径，列表显示文件名，鼠标悬停显示完整路径；点击后把文件按 `text/uri-list` 重新放进剪切板，在文件管理器里粘贴即可把文件复制到当前目录；原文件已被删除或移动的条目会标上 ⚠
 - 收藏：每条记录右侧有 ☆ / ⭐ 按钮，点击即可收藏或取消；收藏夹页签只显示已收藏条目
+- 条目操作面板：展开后可编辑内容（保存后改写原条目）、用默认浏览器搜索该条目、收藏或删除
+- 面板多选：勾选多条后批量删除、合并成一条、批量收藏
 - 清理历史：全清空 / 保留最近 30 天 / 保留最近 7 天，收藏夹条目与文件条目不会被清理
-- 设置页：窗口左上角（与最小化 / 最大化按钮同一行）的齿轮图标进入，可调隐私模式、历史条数上限（100 / 200 / 500 / 1000）、自动清理天数（从不 / 7 / 30 / 90 天），改动立即生效并写入 `~/.config/cosmic-clipboard/settings.conf`；「返回列表」按钮在页面右下角
+- 回收站：默认开启，删除的条目先进回收站（默认保留 30 天），可恢复、彻底删除或清空；设置页可关闭回收站（关闭后删除即物理删除）或调整保留天数（7 / 30 / 90 天）
+- 设置页：窗口左上角（与最小化 / 最大化按钮同一行）的齿轮图标进入，可调隐私模式、历史条数上限（永久 / 100 / 200 / 500 / 1000）、自动清理天数（从不 / 7 / 30 / 90 天）、回收站开关与保留天数；数字选项都是下拉框，聚焦后回车展开、上下键选择、回车确认，`Esc` / `Tab` 收起；改动立即生效并写入 `~/.config/cosmic-clipboard/settings.conf`；「返回列表」按钮在页面右下角
 - 界面语言：设置页「界面 → 语言」用下拉框切换（与系统设置的语言选项同样的下拉样式），预置简体中文 / English / 日本語 / 한국어 / Deutsch / Français / Español，切换后立即生效并写入配置（`lang = zh-CN` 等）
 - 键盘导航：`↑` / `↓` 移动选中（超出可视区自动滚动），回车粘贴选中项，点击也可粘贴；`Tab` / `Shift+Tab` 可在页签与星标按钮间移动焦点
 - 回车 / 点击粘贴：文本与图片用 `wl-copy` 写入剪切板；文件条目改用自带的 `--serve` 以 data-control 协议同时提供全部 MIME 类型（`text/uri-list`、`x-special/gnome-copied-files` 等），再经 ydotool 自动注入 `Ctrl+V`；原先是「剪切」的条目重新提供时一律按「复制」处理
@@ -62,17 +65,22 @@ cosmic-clipboard 窗口（Super+V）读取展示
 | `src/serve.rs` | data-control 协议数据源：把一条记录的多种 MIME 同时提供给剪切板 |
 | `src/main.rs` | 入口与子命令分发 |
 | `scripts/cosmic-clipboard-watch.service` | systemd 用户服务，运行 `--daemon` 监听 |
-| `scripts/clipctl` | 管理命令：`status / start / stop / restart / clear / retain DAYS / private on/off / uninstall` |
+| `scripts/clipctl` | 管理命令：`status / enable / disable / start / stop / restart / clear / retain DAYS / private on/off / shortcut / uninstall` |
 | `scripts/install.sh` | 一键安装脚本：构建、安装、启用服务、绑定 `Super+V` |
 | `desktop/` | 桌面入口（显示在应用列表与 Dock，可固定到 Dock） |
 | `data/icons/` | 自带应用图标（SVG），安装到 `~/.local/share/icons/hicolor/scalable/apps/` |
 | `.github/workflows/ci.yml` | GitHub Actions：推送 / PR 时自动构建并跑单元测试 |
+| `scripts/build-deb.sh` | 打包脚本：生成 `dist/cosmic-clipboard_<版本>_<架构>.deb` |
+| `packaging/debian/` | deb 元数据：`control`、`postinst`、`prerm`、`copyright` |
+| `LICENSE` / `CHANGELOG.md` | MIT 许可证与更新日志 |
+| `.github/workflows/release.yml` | GitHub Actions：推送 `v*` 标签时构建 deb 并发布到 Releases |
 
 ## 依赖
 
 - 运行时：`wl-clipboard`（写入剪切板）、`ydotool`（自动粘贴按键注入，需要 uinput 权限，通常由 `ydotool.service` 提供）
 - 迁移：可选安装 `cliphist`，仅在执行 `--import-cliphist` 时需要
 - 构建：Rust 工具链（edition 2024）；在 COSMIC 桌面上构建可自动满足 libcosmic 的系统库
+- 打包：`dpkg-deb`（`dpkg` 自带），不需要 fakeroot 或 cargo-deb
 
 ## 构建
 
@@ -88,9 +96,38 @@ cargo build --release
 cargo test
 ```
 
-`src/db.rs` 内置单元测试，用临时数据库覆盖入库去重、空内容忽略、清空 / 保留策略 / 条数上限对收藏夹与文件条目的豁免、列表分类、MIME 取用、收藏切换、预览截断与文件 URI 解析，不触碰真实历史数据。
+`src/db.rs` 内置单元测试，用临时数据库覆盖入库去重、空内容忽略、清空 / 保留策略 / 条数上限对收藏夹与文件条目的豁免、条数上限为「永久」时不裁剪、列表分类、MIME 取用、收藏切换、预览截断与文件 URI 解析，不触碰真实历史数据。
+
+## 打包
+
+```sh
+sh scripts/build-deb.sh             # 先 cargo build --release，再打包
+sh scripts/build-deb.sh --no-build  # 复用已有产物
+```
+
+产物：`dist/cosmic-clipboard_<版本>_<架构>.deb`。版本号取自 `Cargo.toml`，架构取自 `dpkg --print-architecture`，包内文件属主统一为 root（`dpkg-deb --root-owner-group`）。自检用 `dpkg-deb -I` 与 `dpkg-deb -c`。
 
 ## 安装
+
+### deb 包（推荐）
+
+从 [Releases](https://github.com/yanmingbai/cosmic-clipboard/releases) 下载 `.deb` 后：
+
+```sh
+sudo apt install ./cosmic-clipboard_0.2.0_amd64.deb
+```
+
+装完即可使用：
+
+- 可执行文件在 `/usr/bin/cosmic-clipboard`，管理命令在 `/usr/bin/clipctl`
+- 桌面入口与图标装到 `/usr/share`，应用列表里能直接搜到「剪切板历史」
+- 监听服务装到 `/usr/lib/systemd/user` 并带 `default.target.wants` 链接，下次登录自动启动；想立刻启动用 `clipctl enable`
+- `wl-clipboard` 与 `ydotool` 作为 Recommends 会被 apt 一并安装
+- 可选：`clipctl shortcut` 绑定 `Super+V`（会修改 COSMIC 自定义快捷键）
+
+不要和源码安装并存：`~/.local/bin` 里的同名文件会遮住 `/usr/bin`，`~/.config/systemd/user` 里的同名单元会遮住 deb 的单元。先执行 `clipctl uninstall` 清掉源码安装（它会删除历史数据，需要保留就先备份 `~/.local/share/cosmic-clipboard`）。
+
+### 源码安装
 
 ```sh
 sh scripts/install.sh
@@ -132,8 +169,27 @@ cosmic-clipboard --import-cliphist
 
 ## 卸载
 
+deb 安装：
+
+```sh
+clipctl disable              # 停用监听服务（可选）
+sudo apt remove cosmic-clipboard
+```
+
+历史数据 `~/.local/share/cosmic-clipboard` 与配置 `~/.config/cosmic-clipboard` 不由 apt 管理，卸载后需要手动清理。
+
+源码安装：
+
 ```sh
 clipctl uninstall
 ```
 
 会停止并删除服务、可执行文件、桌面入口、应用图标、数据库目录和 `Super+V` 快捷键；用 `--system` 装到 `/usr/share` 的桌面入口与图标也会一并删除（需要 `sudo`）；根据提示可用 `apt remove` 移除依赖包。
+
+## 发布
+
+1. 修改 `Cargo.toml` 的 `version`，并在 `CHANGELOG.md` 写好该版本条目
+2. 提交并推送后打标签推送：`git tag v0.2.0 && git push origin v0.2.0`
+3. `.github/workflows/release.yml` 自动跑测试、构建 deb、生成 `SHA256SUMS`，并创建 GitHub Release（标题为标签名，说明由 `gh release create --generate-notes` 生成）
+
+标签必须与 `Cargo.toml` 的版本一致（`v` + 版本号），不一致时工作流直接失败。

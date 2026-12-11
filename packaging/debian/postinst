@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+configure)
+    cat >&2 <<'EOF'
+cosmic-clipboard 已安装，剪切板监听服务会在下次登录时自动启动。
+想立即启动并查看状态：
+
+    clipctl enable
+    clipctl status
+
+可选：绑定 Super+V 呼出窗口（会修改 COSMIC 自定义快捷键）：
+
+    clipctl shortcut
+EOF
+    ;;
+esac
+
+exit 0

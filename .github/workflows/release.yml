@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v5
+
+      - name: System dependencies
+        run: sudo apt-get update; sudo apt-get install -y libxkbcommon-dev libwayland-dev
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: 校验标签与 Cargo.toml 版本一致
+        run: |
+          version="$(awk '/^\[package\]/{f=1;next} /^\[/{f=0} f && /^version[[:space:]]*=/{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)"
+          echo "Cargo.toml 版本: $version"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "标签 $GITHUB_REF_NAME 与 Cargo.toml 版本 v$version 不一致" >&2
+              exit 1
+          fi
+
+      - name: Test
+        run: cargo test
+
+      - name: 构建 deb
+        run: sh scripts/build-deb.sh
+
+      - name: 生成校验和
+        run: cd dist && sha256sum ./*.deb > SHA256SUMS
+
+      - name: 发布到 GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.deb dist/SHA256SUMS --title "$GITHUB_REF_NAME" --generate-notes

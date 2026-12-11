@@ -1,0 +1,17 @@
+Package: cosmic-clipboard
+Source: cosmic-clipboard
+Version: 0.2.0
+Architecture: amd64
+Maintainer: yanmingbai <yanmingbai@users.noreply.github.com>
+Section: utils
+Priority: optional
+Homepage: https://github.com/yanmingbai/cosmic-clipboard
+Standards-Version: 4.6.2
+Depends: libc6, libxkbcommon0
+Recommends: wl-clipboard, ydotool
+Suggests: cliphist
+Description: COSMIC 桌面的剪切板历史管理器
+ 监听剪切板变化并保存历史，提供搜索、收藏、回收站、隐私模式与自动粘贴，
+ 界面基于 libcosmic。
+ .
+ 监听服务随用户登录自动启动，用 clipctl 查看状态、启停服务与管理数据。
