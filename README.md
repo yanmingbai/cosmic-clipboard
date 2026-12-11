@@ -6,6 +6,26 @@
 
 在 Pop!_OS 26.04（COSMIC 桌面）上开发和测试。
 
+## 截图
+
+演示（搜索 → 切页签 → 展开操作面板）：
+
+![演示](docs/screenshots/demo.gif)
+
+| 列表 | 搜索 | 操作面板 |
+| --- | --- | --- |
+| ![列表](docs/screenshots/list.png) | ![搜索](docs/screenshots/search.png) | ![操作面板](docs/screenshots/action-panel.png) |
+
+| 图片 | 文件 | 收藏夹 |
+| --- | --- | --- |
+| ![图片](docs/screenshots/images.png) | ![文件](docs/screenshots/files.png) | ![收藏夹](docs/screenshots/favorites.png) |
+
+| 多选 | 设置 | 清理历史 | 回收站 |
+| --- | --- | --- | --- |
+| ![多选](docs/screenshots/multi-select.png) | ![设置](docs/screenshots/settings.png) | ![清理历史](docs/screenshots/clear-history.png) | ![回收站](docs/screenshots/recycle-bin.png) |
+
+截图用的是英文界面和演示数据，不含真实历史内容。
+
 ## 功能
 
 - 列表 + 实时搜索过滤（最多显示 400 条）
@@ -76,6 +96,7 @@ cosmic-clipboard 窗口（Super+V）读取展示
 | `packaging/debian/` | deb 元数据：`control`、`postinst`、`prerm`、`copyright` |
 | `LICENSE` / `CHANGELOG.md` | MIT 许可证与更新日志 |
 | `.github/workflows/release.yml` | GitHub Actions：推送 `v*` 标签时构建 deb 并发布到 Releases |
+| `docs/screenshots/` | 界面截图与演示 GIF（英文界面 + 演示数据） |
 
 ## 依赖
 

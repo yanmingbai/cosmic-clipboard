@@ -1,10 +1,30 @@
 # cosmic-clipboard
 
-[简体中文](README.md) | English
+[简体中文](README.md) | [English](README.en.md)
 
 Clipboard history manager for **Pop!_OS**, built with [libcosmic](https://github.com/pop-os/libcosmic), the UI framework of Pop!_OS's own desktop environment, **COSMIC**. It ships its own SQLite storage and watches the clipboard natively through Wayland's `zwlr-data-control` protocol, so it does not depend on any external clipboard history tool. Bind a shortcut (for example `Super+V`) on the COSMIC desktop and you can bring the window up any time, search your history and paste with a click or with Enter.
 
 Developed and tested on Pop!_OS 26.04 (COSMIC desktop).
+
+## Screenshots
+
+Demo (search → switch tabs → expand the action panel):
+
+![Demo](docs/screenshots/demo.gif)
+
+| List | Search | Action panel |
+| --- | --- | --- |
+| ![List](docs/screenshots/list.png) | ![Search](docs/screenshots/search.png) | ![Action panel](docs/screenshots/action-panel.png) |
+
+| Images | Files | Favorites |
+| --- | --- | --- |
+| ![Images](docs/screenshots/images.png) | ![Files](docs/screenshots/files.png) | ![Favorites](docs/screenshots/favorites.png) |
+
+| Multi-select | Settings | Clear history | Recycle bin |
+| --- | --- | --- | --- |
+| ![Multi-select](docs/screenshots/multi-select.png) | ![Settings](docs/screenshots/settings.png) | ![Clear history](docs/screenshots/clear-history.png) | ![Recycle bin](docs/screenshots/recycle-bin.png) |
+
+The screenshots use the English interface with demo data; they contain no real clipboard history.
 
 ## Features
 
@@ -72,10 +92,11 @@ The same executable is both the GUI and the daemon; subcommands tell them apart:
 | `scripts/build-deb.sh` | Packaging script: produces `dist/cosmic-clipboard_<version>_<arch>.deb` |
 | `packaging/debian/` | deb metadata: `control`, `postinst`, `prerm`, `copyright` |
 | `desktop/` | Desktop entry (shows up in the app list and the Dock, can be pinned to the Dock) |
-| `data/icons/` | Bundled app icon (SVG) |
+| `data/icons/` | Bundled app icon (SVG); installed to `~/.local/share/icons/hicolor/scalable/apps/` from source and to `/usr/share/icons/hicolor/scalable/apps/` by the deb |
 | `LICENSE` / `CHANGELOG.md` | MIT license and changelog |
 | `.github/workflows/ci.yml` | GitHub Actions: build and run unit tests on push / PR |
 | `.github/workflows/release.yml` | GitHub Actions: build the deb and publish a Release on `v*` tags |
+| `docs/screenshots/` | UI screenshots and the demo GIF (English interface, demo data) |
 
 ## Requirements
 
